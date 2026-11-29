@@ -9,8 +9,14 @@ import {
     type Theme,
     type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
-import { Container, Spacer, Text, type Component, visibleWidth } from "@earendil-works/pi-tui";
-import { truncLine } from "../shared/text-format.ts";
+import {
+    Container,
+    Spacer,
+    Text,
+    type Component,
+    truncateToWidth,
+    visibleWidth,
+} from "@earendil-works/pi-tui";
 import { createCachedMarkdownResult } from "../shared/markdown.ts";
 import {
     type FetchResult,
@@ -79,7 +85,7 @@ export function createSearchProgressCard(
                 const badge = formatStatusBadge(entry.status);
                 const style = STATUS_STYLES[entry.status];
                 const roomForQuery = available - GLYPH_COLUMN_WIDTH - badge.length - 1;
-                const query = truncLine(entry.query, Math.max(1, roomForQuery));
+                const query = truncateToWidth(entry.query, Math.max(1, roomForQuery), "…");
                 const gapBeforeBadge = Math.max(
                     1,
                     available - GLYPH_COLUMN_WIDTH - visibleWidth(query) - badge.length,

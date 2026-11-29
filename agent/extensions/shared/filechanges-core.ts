@@ -17,9 +17,9 @@
  * the tracker and the "already installed" flags live on globalThis, the only
  * state shared process-wide (same reasoning as `./cross-extension-api.ts`).
  */
-import { createTwoFilesPatch } from "diff";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import {
+    generateUnifiedPatch,
     isEditToolResult,
     isToolCallEventType,
     isWriteToolResult,
@@ -112,9 +112,7 @@ export function patchFromBaseline(
     original: string | null,
     current: string,
 ): string {
-    return createTwoFilesPatch(displayPath, displayPath, original ?? "", current, "", "", {
-        context: 3,
-    });
+    return generateUnifiedPatch(displayPath, original ?? "", current, 3);
 }
 
 async function ensureParentDir(absPath: string): Promise<void> {

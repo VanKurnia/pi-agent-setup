@@ -16,7 +16,6 @@ import {
     Text,
     Input,
     fuzzyFilter,
-    getKeybindings,
     matchesKey,
 } from "@earendil-works/pi-tui";
 import type { SelectItem, SelectListTheme, TUI } from "@earendil-works/pi-tui";
@@ -87,7 +86,7 @@ export async function showPicker(
     options: PickerOptions = {},
 ): Promise<string | null> {
     return ctx.ui.custom<string | null>(
-        (tui: TUI, theme: Theme, _kb: KeybindingsManager, done: PickerDone) => {
+        (tui: TUI, theme: Theme, kb: KeybindingsManager, done: PickerDone) => {
             const container = new Container();
             container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
             container.addChild(new Text(theme.fg("accent", theme.bold(title)), 1, 0));
@@ -152,7 +151,6 @@ export async function showPicker(
             container.addChild(new Text(theme.fg("dim", hint), 1, 0));
             container.addChild(new DynamicBorder((s: string) => theme.fg("accent", s)));
 
-            const kb = getKeybindings();
             const view = {
                 render: (w: number) => container.render(w),
                 invalidate: () => container.invalidate(),

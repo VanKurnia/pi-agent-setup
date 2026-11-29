@@ -3,7 +3,7 @@
  * tool-call / tool-result renderers.
  */
 import type { AgentResult, Details, AgentScope } from "./core.js";
-import { formatDuration, shortenHome, truncLine } from "../../shared/text-format.js";
+import { formatDuration, shortenHome } from "../../shared/text-format.js";
 import { ANSI, DOT, SPINNER, TICK_MS, styled, styledDuration } from "../../shared/widget-kit.js";
 import {
     getMarkdownTheme,
@@ -11,7 +11,7 @@ import {
     type ThemeColor,
 } from "@earendil-works/pi-coding-agent";
 import type { SubagentParams } from "../index.js";
-import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
+import { Container, Markdown, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 import type { Static } from "typebox";
 
 /** Renders a token count compactly, switching to thousands above 1000. */
@@ -308,7 +308,7 @@ function extractPreviewText(toolName: string, args: Record<string, unknown>): st
 }
 
 function renderLine(text: string, expanded: boolean, w: number): Text {
-    return new Text(expanded ? text : truncLine(text, w), 0, 0);
+    return new Text(expanded ? text : truncateToWidth(text, w, "…"), 0, 0);
 }
 
 /** Glyphs for the four run states, kept together so every surface agrees. */
@@ -346,9 +346,10 @@ export function renderAgentProgress(
     const modelStr = r.model ? theme.fg("dim", ` (${r.model})`) : "";
     c.addChild(
         new Text(
-            truncLine(
+            truncateToWidth(
                 `${icon} ${theme.fg("toolTitle", theme.bold(r.agent))}${modelStr} — ${theme.fg("dim", stats)}`,
                 w,
+                "…",
             ),
             0,
             0,
@@ -527,7 +528,9 @@ export function renderSubagentToolResult(
     const stats = tally(results);
 
     if (mode !== "single") {
-        c.addChild(new Text(truncLine(modeHeader(mode, theme, results.length, stats), w), 0, 0));
+        c.addChild(
+            new Text(truncateToWidth(modeHeader(mode, theme, results.length, stats), w, "…"), 0, 0),
+        );
         c.addChild(new Spacer(1));
     }
 
@@ -536,7 +539,7 @@ export function renderSubagentToolResult(
             const label = `Step ${r.step ?? i + 1}: ${r.agent}`;
             c.addChild(
                 new Text(
-                    truncLine(`${statusIcon(theme, r)} ${theme.fg("accent", label)}`, w),
+                    truncateToWidth(`${statusIcon(theme, r)} ${theme.fg("accent", label)}`, w, "…"),
                     0,
                     0,
                 ),
