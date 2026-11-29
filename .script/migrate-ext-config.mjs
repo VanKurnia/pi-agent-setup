@@ -13,7 +13,6 @@ const TARGET_DIR = join(AGENT_DIR, "ext-config");
 
 /** Source, relative to agent/, then destination name inside agent/ext-config/. */
 const MOVES = [
-    ["zentui.json", "zentui.json"],
     ["pi-speeed.json", "pi-speeed.json"],
     ["ext-presets.json", "ext-presets.json"],
     ["db-config.example.json", "db-config.example.json"],
@@ -53,13 +52,17 @@ for (const [from, to] of MOVES) {
         console.log(`migrate agent/${from} -> agent/ext-config/${to}`);
         migrated++;
     } catch (error) {
-        console.error(`fail    agent/${from}: ${error instanceof Error ? error.message : String(error)}`);
+        console.error(
+            `fail    agent/${from}: ${error instanceof Error ? error.message : String(error)}`,
+        );
         process.exitCode = 1;
     }
 }
 
 if (existsSync(join(AGENT_DIR, "obsidian-config.json"))) {
-    console.log("note    agent/obsidian-config.json is unread since the vault extension was dropped — safe to delete");
+    console.log(
+        "note    agent/obsidian-config.json is unread since the vault extension was dropped — safe to delete",
+    );
 }
 
 if (migrated === 0 && collided === 0) {

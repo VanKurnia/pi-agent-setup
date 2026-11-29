@@ -158,12 +158,6 @@ else
   ok "agent/settings.json exists"
 fi
 
-# zentui.json
-if [[ ! -f "$PI_ROOT/agent/ext-config/zentui.json" && -f "$PI_ROOT/zentui.json" ]]; then
-  cp "$PI_ROOT/zentui.json" "$PI_ROOT/agent/ext-config/zentui.json"
-  ok "Copied zentui.json to agent/ext-config/"
-fi
-
 # db-config.json (local machine config - tracked example only)
 if [[ ! -f "$PI_ROOT/agent/ext-config/db-config.json" && -f "$PI_ROOT/agent/ext-config/db-config.example.json" ]]; then
   cp "$PI_ROOT/agent/ext-config/db-config.example.json" "$PI_ROOT/agent/ext-config/db-config.json"

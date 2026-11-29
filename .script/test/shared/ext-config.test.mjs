@@ -10,13 +10,17 @@ const agentDir = mkdtempSync(join(tmpdir(), "ext-config-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
-assert.equal(getAgentDir(), agentDir, "PI_CODING_AGENT_DIR ignored; refusing to write anywhere else");
+assert.equal(
+    getAgentDir(),
+    agentDir,
+    "PI_CODING_AGENT_DIR ignored; refusing to write anywhere else",
+);
 
 const jiti = await createTestJiti();
 const mod = await importProd(jiti, "agent/extensions/shared/ext-config.js");
 
 try {
-    assert.equal(mod.extConfigPath("zentui.json"), join(agentDir, "ext-config", "zentui.json"));
+    assert.equal(mod.extConfigPath("sample.json"), join(agentDir, "ext-config", "sample.json"));
     console.log("ok - path joins agent dir, ext-config, name");
 
     assert.equal(existsSync(join(agentDir, "ext-config")), false);

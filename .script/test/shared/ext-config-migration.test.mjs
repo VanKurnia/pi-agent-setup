@@ -11,7 +11,6 @@ import { ROOT } from "../subagent/helpers.mjs";
 const SCRIPT = join(ROOT, ".script", "migrate-ext-config.mjs");
 
 const LEGACY = [
-    ["zentui.json", "zentui.json"],
     ["pi-speeed.json", "pi-speeed.json"],
     ["ext-presets.json", "ext-presets.json"],
     ["db-config.example.json", "db-config.example.json"],
@@ -47,7 +46,7 @@ test("moves every legacy file and keeps its bytes", () => {
                 `content lost for ${to}`,
             );
         }
-        assert.match(res.stdout, /8 file\(s\) migrated/);
+        assert.match(res.stdout, /7 file\(s\) migrated/);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -56,14 +55,17 @@ test("moves every legacy file and keeps its bytes", () => {
 test("never overwrites an existing destination and keeps the old copy", () => {
     const root = tempRoot();
     try {
-        write(root, "zentui.json", "old");
+        write(root, "pi-speeed.json", "old");
         mkdirSync(join(root, "agent", "ext-config"), { recursive: true });
-        writeFileSync(join(root, "agent", "ext-config", "zentui.json"), "new", "utf8");
+        writeFileSync(join(root, "agent", "ext-config", "pi-speeed.json"), "new", "utf8");
         const res = run(root);
         assert.equal(res.status, 0, res.stderr);
-        assert.equal(readFileSync(join(root, "agent", "ext-config", "zentui.json"), "utf8"), "new");
-        assert.equal(readFileSync(join(root, "agent", "zentui.json"), "utf8"), "old");
-        assert.match(res.stdout, /skip\s+agent\/zentui\.json/);
+        assert.equal(
+            readFileSync(join(root, "agent", "ext-config", "pi-speeed.json"), "utf8"),
+            "new",
+        );
+        assert.equal(readFileSync(join(root, "agent", "pi-speeed.json"), "utf8"), "old");
+        assert.match(res.stdout, /skip\s+agent\/pi-speeed\.json/);
         assert.match(res.stdout, /1 collision\(s\) left in place/);
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -78,7 +80,10 @@ test("leaves blackhole's runtime session store alone", () => {
         const res = run(root);
         assert.equal(res.status, 0, res.stderr);
         assert.equal(existsSync(join(root, "agent", "pi-blackhole", "abc-pending.json")), true);
-        assert.equal(existsSync(join(root, "agent", "pi-blackhole", "pi-blackhole-config.json")), false);
+        assert.equal(
+            existsSync(join(root, "agent", "pi-blackhole", "pi-blackhole-config.json")),
+            false,
+        );
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -87,7 +92,7 @@ test("leaves blackhole's runtime session store alone", () => {
 test("is a no-op on an already migrated layout", () => {
     const root = tempRoot();
     try {
-        write(root, "zentui.json", "config");
+        write(root, "pi-speeed.json", "config");
         assert.equal(run(root).status, 0);
         const second = run(root);
         assert.equal(second.status, 0, second.stderr);
@@ -104,7 +109,11 @@ test("does nothing on a fresh checkout", () => {
         const res = run(root);
         assert.equal(res.status, 0, res.stderr);
         assert.match(res.stdout, /nothing to migrate/);
-        assert.equal(existsSync(join(root, "agent", "ext-config")), false, "created an empty target dir");
+        assert.equal(
+            existsSync(join(root, "agent", "ext-config")),
+            false,
+            "created an empty target dir",
+        );
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

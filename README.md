@@ -269,7 +269,6 @@ owns them.
 
 | File | Owner |
 |---|---|
-| `zentui.json` | zentui — editor, footer, user messages, selector borders |
 | `pi-speeed.json` | pi-speeed — tok/s working line |
 | `pi-blackhole-config.json` | blackhole — compaction and worker models |
 | `subagents.json` | herdr-app-subagent — per-agent model and thinking level |
