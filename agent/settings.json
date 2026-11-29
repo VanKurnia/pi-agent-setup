@@ -19,15 +19,13 @@
     "write",
     "+codemode"
   ],
-  "lastChangelogVersion": "1.6.0",
-  "enableInstallTelemetry": false,
+  "lastChangelogVersion": "1.7.0",
   "treeFilterMode": "user-only",
   "quietStartup": false,
   "terminal": {
     "showTerminalProgress": false,
     "images": "iterm2"
   },
-  "showCacheMissNotices": true,
   "tuiMode": "fullscreen",
   "outputPad": 1,
   "fullscreenScrollbar": "always",
@@ -35,5 +33,11 @@
   "editorPaddingX": 0,
   "doubleEscapeAction": "tree",
   "fullscreenExitOutput": "transcript",
-  "hideThinkingBlock": false
+  "hideThinkingBlock": false,
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  }
 }

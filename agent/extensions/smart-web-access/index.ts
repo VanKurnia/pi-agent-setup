@@ -1,8 +1,6 @@
 /**
  * smart-web-access — unified local web access extension for Pi.
  * Registers `web_search` and `web_fetch`.
- * `batch_web_fetch` was removed on purpose -- use `codemode` to fan out
- * `tools.web_fetch(...)` calls when several URLs are needed.
  *
  * Heavy dependencies (wreq-js, linkedom, defuddle) are lazily loaded inside
  * execute() handlers so startup cost remains near zero.
@@ -11,55 +9,35 @@
 import type { JsonValue } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Container, Spacer, Text } from "@earendil-works/pi-tui";
-import { type Static, Type } from "typebox";
 
 import { createCachedMarkdownResult } from "../shared/markdown.ts";
 
 import {
+    DEFAULT_FORMAT,
     type WebFetchOutput,
     type WebSearchDetails,
     type WebSearchOutput,
-    createBaseFetchToolParameterProperties,
     isError,
     isFileFetchResult,
     resolveFetchToolDefaults,
     searchParametersSchema,
     webFetchOutputSchema,
+    webFetchParameters,
     webSearchOutputSchema,
 } from "./types.ts";
 import {
+    createSearchProgressCard,
     createWebFetchCallComponent,
     createWebFetchResultComponent,
-    renderSearchProgressCard,
+    createWebSearchCallComponent,
     type WebFetchRenderDetails,
 } from "./tui.ts";
-
-// =============================================================================
-// Tool Parameters
-// =============================================================================
-
-const SPINNER_INTERVAL_MS = 80;
-
-const fetchDefaults = resolveFetchToolDefaults();
-
-const webFetchParameters = Type.Object({
-    ...createBaseFetchToolParameterProperties(fetchDefaults),
-    verbose: Type.Optional(
-        Type.Boolean({
-            description:
-                "Include the full metadata header (site, language, word count, browser) in the returned text. Default: false, or smartFetchVerboseByDefault from settings.",
-        }),
-    ),
-});
-
-export type WebFetchInput = Static<typeof webFetchParameters>;
 
 // =============================================================================
 // Extension Entry Point
 // =============================================================================
 
 export default function smartWebAccessExtension(pi: ExtensionAPI): void {
-    // ── 1. web_search ───────────────────────────────────────────────────────────
     pi.registerTool<typeof searchParametersSchema, WebSearchDetails>({
         name: "web_search",
         label: "web_search",
@@ -78,13 +56,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         outputSchema: webSearchOutputSchema,
 
         renderCall(args, theme) {
-            const queryCount = args.searches.length;
-            return new Text(
-                theme.fg("toolTitle", theme.bold("web_search ")) +
-                    theme.fg("muted", `${queryCount} ${queryCount === 1 ? "query" : "queries"}`),
-                0,
-                0,
-            );
+            return createWebSearchCallComponent(args, theme);
         },
 
         async execute(_toolCallId, params, signal, onUpdate) {
@@ -101,26 +73,24 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                 },
                 signal,
             );
-            const emptyLinks: Array<{ title: string; url: string }> = [];
-            const results: WebSearchOutput["results"] = (result.details?.progressByQuery || []).map(
-                (q) => {
-                    const res = q.result;
-                    if (!res) {
-                        return {
-                            query: q.query,
-                            ok: false,
-                            error: "no response",
-                            links: emptyLinks,
-                        };
-                    }
-                    if (res.ok) {
-                        return {
-                            query: q.query,
-                            ok: true,
-                            links: res.links.map((l) => ({ title: l.title, url: l.url })),
-                        };
-                    }
-                    return { query: q.query, ok: false, error: res.error, links: emptyLinks };
+            const results: WebSearchOutput["results"] = result.details.progressByQuery.map(
+                (progress) => {
+                    const outcome = progress.result;
+                    return outcome?.ok
+                        ? {
+                              query: progress.query,
+                              ok: true,
+                              links: outcome.links.map((link) => ({
+                                  title: link.title,
+                                  url: link.url,
+                              })),
+                          }
+                        : {
+                              query: progress.query,
+                              ok: false,
+                              error: outcome?.error ?? "no response",
+                              links: [],
+                          };
                 },
             );
             const structuredContent: WebSearchOutput = { queries: params.searches, results };
@@ -136,14 +106,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                 .map((block) => ("text" in block ? block.text : ""))
                 .join("");
             const container = new Container();
-            const terminalWidth = process.stdout.columns || 80;
-            const card = new Text(
-                renderSearchProgressCard(result.details?.progressByQuery, theme, terminalWidth),
-                0,
-                0,
-            );
-
-            container.addChild(card);
+            container.addChild(createSearchProgressCard(result.details.progressByQuery, theme));
             container.addChild(new Spacer(1));
             container.addChild(
                 opts.expanded && answer
@@ -161,7 +124,6 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         },
     });
 
-    // ── 2. web_fetch ────────────────────────────────────────────────────────────
     pi.registerTool<typeof webFetchParameters, WebFetchRenderDetails>({
         name: "web_fetch",
         label: "web_fetch",
@@ -180,7 +142,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
             return createWebFetchCallComponent(args, theme);
         },
 
-        async execute(_toolCallId, params, signal, onUpdate) {
+        async execute(_toolCallId, params, signal) {
             const [{ readSmartFetchSettings }, fetch] = await Promise.all([
                 import("./settings.js"),
                 import("./fetch.js"),
@@ -189,64 +151,12 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
             const runtimeDefaults = resolveFetchToolDefaults(settings);
             const verbose = params.verbose ?? settings.verboseByDefault;
 
-            let spinnerTick = 0;
-            const latestDetails: WebFetchRenderDetails = {
-                verbose,
-                format: params.format,
-                maxChars: params.maxChars,
-                started: true,
-                status: "connecting",
-                url: params.url,
-                spinnerTick: 0,
-            };
-
-            const emitProgress = (details: WebFetchRenderDetails) => {
-                onUpdate?.({ content: [{ type: "text", text: "" }], details });
-            };
-
-            const spinnerTimer = setInterval(() => {
-                spinnerTick += 1;
-                emitProgress({ ...latestDetails, spinnerTick });
-            }, SPINNER_INTERVAL_MS);
-            const stopSpinner = () => clearInterval(spinnerTimer);
-
             try {
-                const result = await fetch.executeFetchToolCall(
-                    params,
-                    runtimeDefaults,
-                    {
-                        onStatusChange(status) {
-                            emitProgress({
-                                ...latestDetails,
-                                status,
-                                phase: undefined,
-                                progress: status === "done" ? 1 : undefined,
-                            });
-                        },
-                        onProgressChange(update) {
-                            emitProgress({
-                                ...latestDetails,
-                                status: update.status,
-                                progress: update.progress,
-                                phase: update.phase,
-                            });
-                        },
-                    },
-                    signal,
-                );
-
-                stopSpinner();
+                const result = await fetch.executeFetchToolCall(params, runtimeDefaults, signal);
 
                 if (isError(result)) {
                     const userSummary = fetch.buildUserFacingFetchErrorSummary(result);
                     const fullError = fetch.buildFetchErrorResponseText(result);
-                    emitProgress({
-                        ...latestDetails,
-                        error: true,
-                        status: "error",
-                        errorText: fullError,
-                        userErrorSummary: userSummary,
-                    });
                     const structuredContent: WebFetchOutput = {
                         url: params.url,
                         finalUrl: result.finalUrl || params.url,
@@ -260,23 +170,11 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                         content: [{ type: "text", text: fullError }],
                         structuredContent: structuredContent as JsonValue,
                         isError: true,
-                        details: {
-                            ...latestDetails,
-                            error: true,
-                            status: "error",
-                            errorText: fullError,
-                            userErrorSummary: userSummary,
-                        },
+                        details: { error: true, userErrorSummary: userSummary },
                     };
                 }
 
                 const responseText = fetch.buildFetchResponseText(result, { verbose });
-                emitProgress({
-                    ...latestDetails,
-                    status: "done",
-                    fetchResult: result,
-                    progress: 1,
-                });
                 const isFile = isFileFetchResult(result);
                 const structuredContent: WebFetchOutput = {
                     url: result.url,
@@ -295,23 +193,10 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                 return {
                     content: [{ type: "text", text: responseText }],
                     structuredContent: structuredContent as JsonValue,
-                    details: {
-                        ...latestDetails,
-                        status: "done",
-                        fetchResult: result,
-                        progress: 1,
-                    },
+                    details: { fetchResult: result, format: params.format ?? DEFAULT_FORMAT },
                 };
             } catch (error) {
-                stopSpinner();
                 const message = error instanceof Error ? error.message : String(error);
-                emitProgress({
-                    ...latestDetails,
-                    error: true,
-                    status: "error",
-                    errorText: message,
-                    userErrorSummary: message,
-                });
                 const structuredContent: WebFetchOutput = {
                     url: params.url,
                     finalUrl: params.url,
@@ -324,13 +209,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                     content: [{ type: "text", text: `Error: ${message}` }],
                     structuredContent: structuredContent as JsonValue,
                     isError: true,
-                    details: {
-                        ...latestDetails,
-                        error: true,
-                        status: "error",
-                        errorText: message,
-                        userErrorSummary: message,
-                    },
+                    details: { error: true, userErrorSummary: message },
                 };
             }
         },

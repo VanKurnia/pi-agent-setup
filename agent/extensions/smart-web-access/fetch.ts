@@ -12,49 +12,47 @@ import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Defuddle } from "defuddle/node";
-import { getProfiles, fetch as wreqFetch } from "wreq-js";
-
+import { formatSize } from "@earendil-works/pi-coding-agent";
+import { fetch as wreqFetch } from "wreq-js";
 import { truncateChars } from "../shared/text-format.ts";
 import { parseLinkedomHTML } from "./dom.ts";
-import type { WebFetchInput } from "./index.ts";
 import { applyReadingView, validateReadingViewRequest, type ReadingView } from "./views.ts";
 import {
     DEFAULT_ACCEPT_HEADER,
     DEFAULT_ACCEPT_LANGUAGE_HEADER,
     DEFAULT_BROWSER,
+    DEFAULT_FORMAT,
     DEFAULT_INCLUDE_REPLIES,
     DEFAULT_JSON_ACCEPT_HEADER,
     DEFAULT_MAX_CHARS,
     DEFAULT_OS,
     DEFAULT_RAW_ACCEPT_HEADER,
     DEFAULT_TIMEOUT_MS,
-    formatByteCount,
+    decodePercentEncoded,
+    estimateWordCount,
     isFileFetchResult,
-    isError,
     type FetchDependencies,
     type FetchError,
     type FetchErrorPhase,
-    type FetchExecutionHooks,
     type FetchOptions,
-    type FetchProgressUpdate,
     type FetchResponseLike,
     type FetchResult,
-    type FetchStatus,
     type FetchToolDefaults,
     type OutputFormat,
+    type WebFetchInput,
 } from "./types.ts";
 
-// ── DOM Polyfill ───────────────────────────────────────────────────────
-
-/** Apply linkedom polyfills that Defuddle expects (getComputedStyle, styleSheets). */
-export { parseLinkedomHTML };
-
 // ── Runtime Dependencies ───────────────────────────────────────────────
+
+/**
+ * wreq-js `fetch` is global-fetch shaped at runtime, but its `RequestInit`
+ * accepts a narrower `headers` union. Defuddle hands its own fetches there.
+ */
+const extractorFetch = wreqFetch as unknown as typeof globalThis.fetch;
 
 export const runtimeDependencies: FetchDependencies = {
     fetch: wreqFetch,
     defuddle: Defuddle,
-    getProfiles,
 };
 
 // ── Formatting ─────────────────────────────────────────────────────────
@@ -207,13 +205,13 @@ export function buildFetchErrorResponseText(error: FetchError): string {
             [
                 "Content-Length",
                 error.contentLength !== undefined
-                    ? `${error.contentLength} bytes (${formatByteCount(error.contentLength)})`
+                    ? `${error.contentLength} bytes (${formatSize(error.contentLength)})`
                     : undefined,
             ],
             [
                 "Downloaded before failure",
                 error.downloadedBytes !== undefined
-                    ? `${error.downloadedBytes} bytes (${formatByteCount(error.downloadedBytes)})`
+                    ? `${error.downloadedBytes} bytes (${formatSize(error.downloadedBytes)})`
                     : undefined,
             ],
             [
@@ -341,11 +339,6 @@ export function buildFetchResponseText(
     }
 
     return header ? `${header}\n\n${result.content}` : result.content;
-}
-
-export function estimateWordCount(content: string): number {
-    const words = content.trim().match(/\S+/g);
-    return words?.length ?? 0;
 }
 
 export function escapeHtml(value: string): string {
@@ -570,14 +563,6 @@ function sanitizeExtension(value: string): string {
     return raw ? `.${raw}` : "";
 }
 
-function decodeContentDispositionFilename(value: string): string {
-    try {
-        return decodeURIComponent(value);
-    } catch {
-        return value;
-    }
-}
-
 function extractContentDispositionFilename(contentDisposition: string): {
     baseName?: string;
     extension?: string;
@@ -588,7 +573,7 @@ function extractContentDispositionFilename(contentDisposition: string): {
         ? (() => {
               const value = filenameStarMatch[1].trim();
               const encoded = value.includes("''") ? value.split("''").slice(1).join("''") : value;
-              return decodeContentDispositionFilename(encoded.replace(/^"|"$/g, ""));
+              return decodePercentEncoded(encoded.replace(/^"|"$/g, ""));
           })()
         : (filenameMatch?.[1] ?? filenameMatch?.[2] ?? "").trim();
 
@@ -616,7 +601,7 @@ function deriveUrlPathName(url: string): {
             return {};
         }
 
-        const decodedSegment = decodeContentDispositionFilename(lastSegment);
+        const decodedSegment = decodePercentEncoded(lastSegment);
         const parsedSegment = parse(decodedSegment);
         return {
             baseName: sanitizeBaseName(parsedSegment.name || decodedSegment),
@@ -1065,14 +1050,6 @@ type FetchErrorContext = {
     downloadedBytes?: number;
 };
 
-function emitProgress(hooks: FetchExecutionHooks, update: FetchProgressUpdate): void {
-    hooks.onProgressChange?.(update);
-}
-
-function emitStatus(hooks: FetchExecutionHooks, status: FetchStatus): void {
-    hooks.onStatusChange?.(status);
-}
-
 function parseContentLengthHeader(value: string | null): number | undefined {
     if (!value) return undefined;
     const parsed = Number.parseInt(value, 10);
@@ -1161,7 +1138,7 @@ function buildTimeoutError(context: FetchErrorContext): FetchError {
 
     if (context.phase === "loading") {
         const sizeHint = context.contentLength
-            ? ` a ${formatByteCount(context.contentLength)} ${context.mimeType && !isTextualContentType(context.mimeType) ? "file" : "response"}`
+            ? ` a ${formatSize(context.contentLength)} ${context.mimeType && !isTextualContentType(context.mimeType) ? "file" : "response"}`
             : " the response body";
         return {
             error: `Timeout of ${timeoutLabel} exceeded while downloading${sizeHint} from ${targetUrl}.`,
@@ -1290,38 +1267,6 @@ function buildThrownFetchError(error: unknown, context: FetchErrorContext): Fetc
         contentLength: context.contentLength,
         downloadedBytes: context.downloadedBytes,
     };
-}
-
-function mapRequestEventToProgress(event: WreqLikeRequestEvent): FetchProgressUpdate | null {
-    switch (event.type) {
-        case "request_start":
-            return { status: "connecting", progress: 0, phase: event.type };
-        case "request_sent":
-            return { status: "waiting", progress: 0.11, phase: event.type };
-        case "response_headers":
-            return { status: "loading", progress: 0.51, phase: event.type };
-        case "body_progress": {
-            const contentLength = event.contentLength;
-            const downloadedBytes = event.downloadedBytes ?? 0;
-            const bodyFraction =
-                contentLength && contentLength > 0
-                    ? Math.max(0, Math.min(1, downloadedBytes / contentLength))
-                    : Math.max(0, Math.min(1, downloadedBytes / 65536));
-            return {
-                status: "loading",
-                progress: contentLength && contentLength > 0 ? 0.51 + bodyFraction * 0.44 : 0.51,
-                phase: event.type,
-            };
-        }
-        case "body_complete":
-            return { status: "loading", progress: 0.95, phase: event.type };
-        case "done":
-            return { status: "done", progress: 1, phase: event.type };
-        case "error":
-            return { status: "error", progress: 1, phase: event.type };
-        default:
-            return null;
-    }
 }
 
 function resolveAcceptHeader(format: OutputFormat): string {
@@ -1579,13 +1524,12 @@ async function withInterceptedConsoleError<T>(
 export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDependencies) {
     async function fetchWithClientRedirects(
         opts: FetchOptions,
-        hooks: FetchExecutionHooks,
         clientSideRedirectCount: number,
         alternateLinkFallbackCount: number,
     ): Promise<FetchResult | FetchError> {
         const browser = opts.browser ?? DEFAULT_BROWSER;
         const os = opts.os ?? DEFAULT_OS;
-        const format: OutputFormat = opts.format ?? "markdown";
+        const format: OutputFormat = opts.format ?? DEFAULT_FORMAT;
         const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
         const removeImages = opts.removeImages ?? false;
         const includeReplies = opts.includeReplies ?? DEFAULT_INCLUDE_REPLIES;
@@ -1651,11 +1595,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
         };
 
         try {
-            emitProgress(hooks, {
-                status: "connecting",
-                progress: 0,
-                phase: "fetch_start",
-            });
             fetchOptions.onRequestEvent = (event: WreqLikeRequestEvent) => {
                 if (event.url) {
                     errorContext.finalUrl = event.url;
@@ -1679,11 +1618,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     event.type === "body_complete"
                 ) {
                     errorContext.phase = "loading";
-                }
-
-                const mapped = mapRequestEventToProgress(event);
-                if (mapped) {
-                    emitProgress(hooks, mapped);
                 }
             };
             fetchOptions.captureDiagnostics = true;
@@ -1723,7 +1657,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
             if (shouldDownloadToFile) {
                 if (opts.view) return viewNotApplicable("a downloadable file");
                 errorContext.phase = "loading";
-                const fileResult = await buildFileResult({
+                return buildFileResult({
                     opts,
                     response,
                     finalUrl,
@@ -1732,15 +1666,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     browser,
                     os,
                 });
-                if (!isError(fileResult)) {
-                    emitStatus(hooks, "done");
-                    emitProgress(hooks, {
-                        status: "done",
-                        progress: 1,
-                        phase: "file_done",
-                    });
-                }
-                return fileResult;
             }
 
             errorContext.phase = "loading";
@@ -1763,7 +1688,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
 
                 return fetchWithClientRedirects(
                     { ...opts, url: clientSideRedirect },
-                    hooks,
                     clientSideRedirectCount + 1,
                     alternateLinkFallbackCount,
                 );
@@ -1790,6 +1714,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                                     markdown: true,
                                     removeImages,
                                     includeReplies,
+                                    fetch: extractorFetch,
                                 }),
                         );
                         extractedContent = extracted.content;
@@ -1846,12 +1771,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     contentType: normalizeContentType(contentType) || undefined,
                 };
 
-                emitStatus(hooks, "done");
-                emitProgress(hooks, {
-                    status: "done",
-                    progress: 1,
-                    phase: "raw_done",
-                });
                 return result;
             }
 
@@ -1869,7 +1788,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                         ) {
                             return fetchWithClientRedirects(
                                 { ...opts, url: alternateLinks[0] },
-                                hooks,
                                 clientSideRedirectCount,
                                 alternateLinkFallbackCount + 1,
                             );
@@ -1899,14 +1817,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     browser,
                     os,
                 );
-                if (!isError(result)) {
-                    emitStatus(hooks, "done");
-                    emitProgress(hooks, {
-                        status: "done",
-                        progress: 1,
-                        phase: "json_done",
-                    });
-                }
                 return result;
             }
 
@@ -1921,14 +1831,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     browser,
                     os,
                 );
-                if (!isError(result)) {
-                    emitStatus(hooks, "done");
-                    emitProgress(hooks, {
-                        status: "done",
-                        progress: 1,
-                        phase: "json_done",
-                    });
-                }
                 return result;
             }
 
@@ -1943,12 +1845,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     browser,
                     os,
                 );
-                emitStatus(hooks, "done");
-                emitProgress(hooks, {
-                    status: "done",
-                    progress: 1,
-                    phase: "plain_text_done",
-                });
                 return result;
             }
 
@@ -1967,12 +1863,6 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
             }
 
             errorContext.phase = "processing";
-            emitStatus(hooks, "processing");
-            emitProgress(hooks, {
-                status: "processing",
-                progress: 0.96,
-                phase: "extracting",
-            });
             const fallbackDocument = parseLinkedomHTML(rawBody, finalUrl);
             const extractionDocument = parseLinkedomHTML(rawBody, finalUrl);
             const alternateLinks = extractQualifiedAlternateLinks(
@@ -1991,13 +1881,12 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
 
                 return fetchWithClientRedirects(
                     { ...opts, url: alternateLinks[0] },
-                    hooks,
                     clientSideRedirectCount,
                     alternateLinkFallbackCount + 1,
                 );
             };
 
-            let extracted: Awaited<ReturnType<typeof dependencies.defuddle>>;
+            let extracted: Awaited<ReturnType<typeof dependencies.defuddle>> | undefined;
             const suppressedErrors: unknown[][] = [];
             try {
                 // Defuddle's async extractors (e.g. X oEmbed) can throw on 404 and
@@ -2013,13 +1902,11 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                             markdown: format !== "html",
                             removeImages,
                             includeReplies,
+                            fetch: extractorFetch,
                         }),
                 );
-            } catch (_error) {
-                extracted = {
-                    content: undefined,
-                    wordCount: 0,
-                } as Awaited<ReturnType<typeof dependencies.defuddle>>;
+            } catch {
+                // Defuddle threw: treat it as an extraction that found nothing.
             }
 
             // Detect X/Twitter deleted/protected tweets using two signals:
@@ -2037,7 +1924,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     ),
                 );
                 const hasJsDisabledShell = isTwitterJsDisabledPage(fallbackDocument, opts.url);
-                if ((hasOembed404 || hasJsDisabledShell) && !extracted.content) {
+                if ((hasOembed404 || hasJsDisabledShell) && !extracted?.content) {
                     return {
                         error: `Server returned HTTP 404 Not Found for ${opts.url}.`,
                         code: "http_error",
@@ -2054,8 +1941,8 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 }
             }
 
-            let extractedContent = extracted.content;
-            let wordCount = extracted.wordCount;
+            let extractedContent = extracted?.content ?? "";
+            let wordCount = extracted?.wordCount ?? 0;
 
             if (!extractedContent || wordCount === 0) {
                 const fallbackText = extractDomTextFallback(fallbackDocument);
@@ -2119,7 +2006,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 ? `Only ${wordCount} words were extracted from a ${rawBody.length}-byte page: the text is probably rendered by client-side JavaScript, so this is not the whole document.`
                 : undefined;
 
-            if (includeReplies === false && shouldStripReplies(extracted.site ?? "")) {
+            if (includeReplies === false && shouldStripReplies(extracted?.site ?? "")) {
                 const strippedContent = stripExtractorComments(extractedContent, format);
                 if (strippedContent !== extractedContent) {
                     extractedContent = strippedContent;
@@ -2162,11 +2049,11 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 kind: "content",
                 url: opts.url,
                 finalUrl,
-                title: extracted.title ?? "",
-                author: extracted.author ?? "",
-                published: extracted.published ?? "",
-                site: extracted.site ?? "",
-                language: extracted.language ?? "",
+                title: extracted?.title ?? "",
+                author: extracted?.author ?? "",
+                published: extracted?.published ?? "",
+                site: extracted?.site ?? "",
+                language: extracted?.language ?? "",
                 wordCount: finalWordCount,
                 content: finalContent,
                 browser,
@@ -2174,30 +2061,21 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 warning: finalWarning,
             };
 
-            emitStatus(hooks, "done");
-            emitProgress(hooks, { status: "done", progress: 1, phase: "done" });
             return result;
         } catch (error) {
             const fetchError = opts.signal?.aborted
                 ? buildAbortedError(opts.url)
                 : buildThrownFetchError(error, errorContext);
-            emitStatus(hooks, "error");
-            emitProgress(hooks, { status: "error", progress: 1, phase: "error" });
             return fetchError;
         }
     }
 
-    return function defuddleFetch(
-        opts: FetchOptions,
-        hooks: FetchExecutionHooks = {},
-    ): Promise<FetchResult | FetchError> {
-        return fetchWithClientRedirects(opts, hooks, 0, 0);
+    return function defuddleFetch(opts: FetchOptions): Promise<FetchResult | FetchError> {
+        return fetchWithClientRedirects(opts, 0, 0);
     };
 }
 
 export const defuddleFetch = createDefuddleFetch();
-
-/** Type guard: check if result is an error. */
 
 // ── Tool Execution ─────────────────────────────────────────────────────
 
@@ -2221,7 +2099,7 @@ function buildFetchOptionsFromParams(
         os: params.os ?? defaults.os,
         headers: params.headers,
         maxChars: params.maxChars ?? defaults.maxChars,
-        format: params.format ?? "markdown",
+        format: params.format ?? DEFAULT_FORMAT,
         removeImages: params.removeImages ?? defaults.removeImages,
         includeReplies: params.includeReplies ?? defaults.includeReplies,
         proxy: params.proxy,
@@ -2234,12 +2112,10 @@ function buildFetchOptionsFromParams(
 export async function executeFetchToolCall(
     params: WebFetchInput,
     defaults: FetchToolDefaults,
-    hooks: FetchExecutionHooks = {},
     signal?: AbortSignal,
 ): Promise<FetchResult | FetchError> {
     const viewError = validateReadingViewRequest(params);
     if (viewError) {
-        emitStatus(hooks, "error");
         return {
             error: viewError,
             code: "processing_error",
@@ -2248,5 +2124,5 @@ export async function executeFetchToolCall(
             url: params.url,
         };
     }
-    return defuddleFetch({ ...buildFetchOptionsFromParams(params, defaults), signal }, hooks);
+    return defuddleFetch({ ...buildFetchOptionsFromParams(params, defaults), signal });
 }

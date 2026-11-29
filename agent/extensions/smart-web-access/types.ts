@@ -1,3 +1,5 @@
+import type { DefuddleOptions, DefuddleResponse } from "defuddle/node";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { Type, type Static } from "typebox";
 import type { ReadingView } from "./views.ts";
 
@@ -23,16 +25,14 @@ export const DEFAULT_ACCEPT_LANGUAGE_HEADER = "en-US,en;q=0.9";
 // =============================================================================
 
 export type OutputFormat = "markdown" | "html" | "text" | "json" | "raw";
+export const DEFAULT_FORMAT = "markdown" as const;
 export type FingerprintOs = "windows" | "macos" | "linux" | "android" | "ios";
 export type IncludeRepliesOption = boolean | "extractors";
-
-/** Live status of one fetch, as reported to the tool card while it runs. */
-export type FetchStatus = "connecting" | "waiting" | "loading" | "processing" | "done" | "error";
 
 export interface FetchOptions {
     url: string;
     browser?: string;
-    os?: FingerprintOs | string;
+    os?: string;
     headers?: Record<string, string>;
     format?: OutputFormat;
     maxChars?: number;
@@ -115,28 +115,6 @@ export interface FetchError {
     downloadedBytes?: number;
 }
 
-export interface ExtractedContent {
-    content?: string;
-    wordCount: number;
-    title?: string;
-    author?: string;
-    published?: string;
-    site?: string;
-    language?: string;
-    extractorType?: string;
-}
-
-export interface BodyStreamReader<T> {
-    read(): Promise<{ done: boolean; value?: T }>;
-    cancel(reason?: string): Promise<void>;
-    releaseLock(): void;
-}
-
-export interface ReadableBodyStream<T> {
-    getReader(): BodyStreamReader<T>;
-    readonly locked: boolean;
-}
-
 export interface FetchResponseLike {
     ok: boolean;
     status: number;
@@ -145,7 +123,8 @@ export interface FetchResponseLike {
     headers: {
         get(name: string): string | null;
     };
-    body: ReadableBodyStream<Uint8Array> | null;
+    // wreq-js types `body` with node:stream/web, which is not the DOM-lib global.
+    body: NodeReadableStream<Uint8Array> | null;
     text(): Promise<string>;
     arrayBuffer(): Promise<ArrayBuffer>;
     readable(): NodeJS.ReadableStream;
@@ -153,12 +132,7 @@ export interface FetchResponseLike {
 
 export interface FetchDependencies {
     fetch(url: string, options: Record<string, unknown>): Promise<FetchResponseLike>;
-    defuddle(
-        document: Document,
-        url: string,
-        options: Record<string, unknown>,
-    ): Promise<ExtractedContent>;
-    getProfiles(): string[];
+    defuddle(document: Document, url: string, options: DefuddleOptions): Promise<DefuddleResponse>;
 }
 
 export interface FetchToolConfig {
@@ -179,17 +153,6 @@ export interface FetchToolDefaults {
     removeImages: boolean;
     includeReplies: IncludeRepliesOption;
     tempDir?: string;
-}
-
-export interface FetchProgressUpdate {
-    status: FetchStatus;
-    progress: number;
-    phase?: string;
-}
-
-export interface FetchExecutionHooks {
-    onStatusChange?(status: FetchStatus): void;
-    onProgressChange?(update: FetchProgressUpdate): void;
 }
 
 // =============================================================================
@@ -217,11 +180,11 @@ export type QueryStatus = "queued" | "loading" | "done" | "error";
 export interface QueryProgress {
     query: string;
     status: QueryStatus;
-    result: PageFetchResult | undefined;
+    result?: PageFetchResult;
 }
 
 export interface WebSearchDetails {
-    progressByQuery?: QueryProgress[];
+    progressByQuery: QueryProgress[];
 }
 
 export const searchParametersSchema = Type.Object({
@@ -243,9 +206,7 @@ export type WebSearchInput = Static<typeof searchParametersSchema>;
 // Type Guards
 // =============================================================================
 
-export function isFileFetchResult(
-    result: FetchResult,
-): result is Extract<FetchResult, { kind: "file" }> {
+export function isFileFetchResult(result: FetchResult): result is FileFetchResult {
     return result.kind === "file";
 }
 
@@ -257,19 +218,18 @@ export function isError(result: FetchResult | FetchError): result is FetchError 
 // Formatting
 // =============================================================================
 
-/** Human-readable byte count, e.g. `1.5 MB`. Shared by error text and TUI cards. */
-export function formatByteCount(bytes: number): string {
-    const units = ["B", "KB", "MB", "GB", "TB"];
-    let value = Math.max(0, bytes);
-    let unitIndex = 0;
+/** Non-space runs in `text`: the word count every fetch result reports. */
+export function estimateWordCount(text: string): number {
+    return text.trim().match(/\S+/g)?.length ?? 0;
+}
 
-    while (value >= 1024 && unitIndex < units.length - 1) {
-        value /= 1024;
-        unitIndex += 1;
+/** `decodeURIComponent`, returning `value` unchanged when it is not valid percent-encoding. */
+export function decodePercentEncoded(value: string): string {
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
     }
-
-    const decimals = unitIndex === 0 ? 0 : value >= 10 ? 1 : 2;
-    return `${value.toFixed(decimals)} ${units[unitIndex]}`;
 }
 
 // =============================================================================
@@ -387,6 +347,17 @@ export const webSearchOutputSchema = Type.Object({
     ),
 });
 export type WebSearchOutput = Static<typeof webSearchOutputSchema>;
+
+export const webFetchParameters = Type.Object({
+    ...createBaseFetchToolParameterProperties(resolveFetchToolDefaults()),
+    verbose: Type.Optional(
+        Type.Boolean({
+            description:
+                "Include the full metadata header (site, language, word count, browser) in the returned text. Default: false, or smartFetchVerboseByDefault from settings.",
+        }),
+    ),
+});
+export type WebFetchInput = Static<typeof webFetchParameters>;
 
 export const webFetchOutputSchema = Type.Object({
     url: Type.String({ description: "Requested URL" }),

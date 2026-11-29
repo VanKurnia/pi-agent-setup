@@ -10,6 +10,7 @@
  */
 import { Marked, type Token } from "@earendil-works/pi-tui";
 import { truncateChars } from "../shared/text-format.ts";
+import { estimateWordCount } from "./types.ts";
 
 export type ReadingView =
     | { kind: "toc" }
@@ -142,16 +143,12 @@ function headingPath(sections: Section[], index: number): string[] {
     return path;
 }
 
-function countWords(text: string): number {
-    return text.trim().match(/\S+/g)?.length ?? 0;
-}
-
 function tokenize(text: string): string[] {
     return text.toLowerCase().match(/[a-z0-9]+/g) ?? [];
 }
 
 function result(text: string): ReadingViewResult {
-    return { text, wordCount: countWords(text) };
+    return { text, wordCount: estimateWordCount(text) };
 }
 
 function renderToc(markdown: string): ReadingViewResult | { error: string } {
@@ -165,7 +162,7 @@ function renderToc(markdown: string): ReadingViewResult | { error: string } {
     const total = sections.length;
     const minDepth = Math.min(...sections.map((section) => section.depth));
     const lines = [
-        `Outline: ${total} headings, ${countWords(markdown)} words in the full document. Read one with section: "<number>".`,
+        `Outline: ${total} headings, ${estimateWordCount(markdown)} words in the full document. Read one with section: "<number>".`,
     ];
     for (const section of sections.slice(0, MAX_TOC_ENTRIES)) {
         const indent = "  ".repeat(Math.min(section.depth - minDepth, MAX_TOC_INDENT_DEPTH));
@@ -269,7 +266,7 @@ function renderFocus(markdown: string, query: string): ReadingViewResult | { err
         return `### ${path}\n\n${focusPassage(bodies[entry.index])}`;
     });
     return result(
-        `Focus "${query}": ${kept.length} of ${total} sections, best first (full document: ${countWords(markdown)} words).\n\n${blocks.join("\n\n")}`,
+        `Focus "${query}": ${kept.length} of ${total} sections, best first (full document: ${estimateWordCount(markdown)} words).\n\n${blocks.join("\n\n")}`,
     );
 }
 

@@ -16,15 +16,15 @@
         "prepare": "husky && node .script/dev-scope.mjs --quiet"
     },
     "dependencies": {
-        "defuddle": "^0.19.2",
+        "defuddle": "^0.19.13",
         "linkedom": "^0.18.13",
         "wreq-js": "^2.3.1"
     },
     "devDependencies": {
-        "@earendil-works/pi-agent-core": "1.6.0",
-        "@earendil-works/pi-ai": "1.6.0",
-        "@earendil-works/pi-coding-agent": "1.6.0",
-        "@earendil-works/pi-tui": "1.6.0",
+        "@earendil-works/pi-agent-core": "1.7.0",
+        "@earendil-works/pi-ai": "1.7.0",
+        "@earendil-works/pi-coding-agent": "1.7.0",
+        "@earendil-works/pi-tui": "1.7.0",
         "@types/node": "^22.0.0",
         "globals": "^14.0.0",
         "husky": "^9.0.0",

@@ -1,11 +1,12 @@
 import { fetch } from "wreq-js";
 import { Defuddle } from "defuddle/node";
 import { parseLinkedomHTML } from "./dom.ts";
-import type {
-    PageFetchResult,
-    QueryProgress,
-    SearchResultLink,
-    WebSearchDetails,
+import {
+    decodePercentEncoded,
+    type PageFetchResult,
+    type QueryProgress,
+    type SearchResultLink,
+    type WebSearchDetails,
 } from "./types.ts";
 
 // =============================================================================
@@ -113,18 +114,9 @@ function readResultLinks(page: Document): SearchResultLink[] {
     }));
 }
 
-/** Percent-decode, keeping the raw value when the provider emits bad encoding. */
-function decodeSafely(value: string): string {
-    try {
-        return decodeURIComponent(value);
-    } catch {
-        return value;
-    }
-}
-
 function unwrapRedirect(href: string): string {
     const escapedUrl = /[?&]uddg=([^&]+)/.exec(href)?.[1];
-    return escapedUrl ? decodeSafely(escapedUrl) : href;
+    return escapedUrl ? decodePercentEncoded(escapedUrl) : href;
 }
 
 // =============================================================================
@@ -181,7 +173,9 @@ function expandRedirectLinks(markdown: string): string {
     const redirectLink =
         /(?:https?:)?\/\/(?:[a-z0-9-]+\.)?duckduckgo\.com\/l\/\?[^)\s"'<>]*?\buddg=([^&)\s"'<>]+)[^)\s"'<>]*/gi;
 
-    return markdown.replace(redirectLink, (_whole, escapedUrl: string) => decodeSafely(escapedUrl));
+    return markdown.replace(redirectLink, (_whole, escapedUrl: string) =>
+        decodePercentEncoded(escapedUrl),
+    );
 }
 
 function cleanUpLinks(markdown: string): string {
@@ -256,7 +250,6 @@ export async function executeWebSearch(
     const progressByQuery: QueryProgress[] = queries.map((query) => ({
         query,
         status: "queued",
-        result: undefined,
     }));
 
     const reportProgress = () => onProgress?.(progressByQuery);

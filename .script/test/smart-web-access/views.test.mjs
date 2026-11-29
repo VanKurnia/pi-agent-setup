@@ -194,7 +194,6 @@ const createImpl = (contentType = "text/html; charset=utf-8", body = DOCUMENT_HT
     fetchMod.createDefuddleFetch({
         fetch: async () => fakeResponse(contentType, body),
         defuddle: async () => ({ content: FIXTURE, wordCount: 40, title: "T", site: "example" }),
-        getProfiles: () => ["chrome_145"],
     });
 
 test("a toc view returns the outline with a wordCount of what it returned", async () => {
@@ -223,7 +222,10 @@ test("a section view with no matching heading is a non-retryable processing erro
 });
 
 test("a view on a plain-text response is an error, not a silent no-op", async () => {
-    const result = await createImpl("text/plain; charset=utf-8", "hello world")({
+    const result = await createImpl(
+        "text/plain; charset=utf-8",
+        "hello world",
+    )({
         url: "https://example.test/doc",
         format: "markdown",
         view: { kind: "toc" },

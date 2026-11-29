@@ -14,7 +14,6 @@ test("an already-aborted signal is reported as cancelled, not as a timeout", asy
     const result = await executeFetchToolCall(
         { url: "https://example.com" },
         {},
-        {},
         AbortSignal.abort(),
     );
 
