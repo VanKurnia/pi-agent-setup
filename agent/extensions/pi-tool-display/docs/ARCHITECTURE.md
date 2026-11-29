@@ -163,7 +163,7 @@ Decorated means "went through the `pi.registerTool` interceptor", which only see
 after this extension loaded.
 
 No prototype patch remains. The native user-message box was deleted on 2026-11-17: zentui owns the
-user prompt (`components.userMessages` in `agent/ext-config/zentui.json`), and every tool renderer
+user prompt (`config.components.userMessages` in `agent/extensions/zentui/config.ts`), and every tool renderer
 here goes through `pi.registerToolRenderer`.
 
 ## State and lifecycle

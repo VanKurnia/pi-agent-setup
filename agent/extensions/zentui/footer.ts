@@ -414,12 +414,21 @@ export function applyProjectRefreshToState(
         Object.assign(state, emptyGitStatus());
     }
 
-    if (args.git.kind === "ok") {
-        Object.assign(state, args.git.status);
-    } else if (args.git.kind === "not_a_repo") {
-        Object.assign(state, emptyGitStatus());
+    switch (args.git.kind) {
+        case "ok":
+            Object.assign(state, args.git.status);
+            break;
+        case "not_a_repo":
+            Object.assign(state, emptyGitStatus());
+            break;
+        case "error":
+            // Keep previous git fields unless cwdChanged already cleared them.
+            break;
+        default: {
+            const never: never = args.git;
+            void never;
+        }
     }
-    // kind === "error": keep previous git fields (unless cwdChanged already cleared)
 
     return args.cwd;
 }

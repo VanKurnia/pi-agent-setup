@@ -1,5 +1,4 @@
-import { execFile } from "node:child_process";
-import { promisify, stripVTControlCharacters } from "node:util";
+import { stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
     componentColor,
@@ -13,11 +12,25 @@ import {
     type PathDisplayMode,
     type ZentuiConfig,
 } from "./config.ts";
-import { homedir } from "node:os";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripAnsi } from "../shared/strip-ansi.ts";
+import { shortenHome } from "../shared/text-format.ts";
 
-const execFileAsync = promisify(execFile);
+/**
+ * `node:child_process` stays off the boot path: git probing is the only caller,
+ * and a session that never reads git should never load the module.
+ */
+async function gitExecFile(
+    args: readonly string[],
+    cwd: string,
+    timeout: number,
+): Promise<{ stdout: string | Buffer }> {
+    const [{ execFile }, { promisify }] = await Promise.all([
+        import("node:child_process"),
+        import("node:util"),
+    ]);
+    return promisify(execFile)("git", [...args], { cwd, timeout, env: GIT_PROBE_ENV });
+}
 
 const GIT_COMMAND_TIMEOUT_MS = 2_000;
 
@@ -117,19 +130,23 @@ export function formatGitBranchText(
 }
 
 function isNotARepoError(error: unknown): boolean {
-    const message =
-        error instanceof Error
-            ? `${error.message}\n${"stderr" in error ? String((error as { stderr?: unknown }).stderr ?? "") : ""}`
-            : String(error);
+    const stderr =
+        error instanceof Error && "stderr" in error
+            ? (error as { stderr?: unknown }).stderr
+            : undefined;
+    const message = [
+        error instanceof Error ? error.message : String(error),
+        typeof stderr === "string" ? stderr : Buffer.isBuffer(stderr) ? stderr.toString() : "",
+    ].join("\n");
     return /not a git repository|outside repository|not a git repo/i.test(message);
 }
 
 export async function readGitStatus(cwd: string): Promise<GitReadResult> {
     try {
-        const { stdout: statusStdout } = await execFileAsync(
-            "git",
+        const { stdout: statusStdout } = await gitExecFile(
             ["status", "--porcelain=2", "--branch"],
-            { cwd, timeout: GIT_COMMAND_TIMEOUT_MS, env: GIT_PROBE_ENV },
+            cwd,
+            GIT_COMMAND_TIMEOUT_MS,
         );
         const stdoutText = typeof statusStdout === "string" ? statusStdout : String(statusStdout);
         return { kind: "ok", status: parseGitStatusPorcelain(stdoutText) };
@@ -138,10 +155,11 @@ export async function readGitStatus(cwd: string): Promise<GitReadResult> {
 
         // Distinguish not-a-repo vs transient with a cheap rev-parse on the error path.
         try {
-            const { stdout } = await execFileAsync("git", ["rev-parse", "--is-inside-work-tree"], {
+            const { stdout } = await gitExecFile(
+                ["rev-parse", "--is-inside-work-tree"],
                 cwd,
-                timeout: GIT_COMMAND_TIMEOUT_MS,
-            });
+                GIT_COMMAND_TIMEOUT_MS,
+            );
             const inside = (typeof stdout === "string" ? stdout : String(stdout)).trim();
             if (inside !== "true") return { kind: "not_a_repo" };
             return { kind: "error" };
@@ -1079,13 +1097,11 @@ export function resolveContextUsage(
     };
 }
 
-/** Display the cwd's final component, or the full path when requested. */
+/** Display the cwd's final component, or the home-shortened full path when requested. */
 export type FormatCwdOptions = {
     mode?: PathDisplayMode;
-    /** Final path components to keep in full/repository mode. 0 = unlimited. */
+    /** Final path components to keep in full mode. 0 = unlimited. */
     depth?: number;
-    home?: string;
-    repositoryRoot?: string;
 };
 
 function normalizeDisplayPath(cwd: string): string {
@@ -1093,15 +1109,6 @@ function normalizeDisplayPath(cwd: string): string {
     if (withSlashes === "/" || /^\/+$/.test(withSlashes)) return "/";
     const stripped = withSlashes.replace(/\/+$/, "");
     return stripped === "" ? withSlashes : stripped;
-}
-
-function toHomePath(path: string, home: string): string {
-    if (!home) return path;
-    const homeNorm = home.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (!homeNorm) return path;
-    if (path === homeNorm) return "~";
-    if (path.startsWith(`${homeNorm}/`)) return `~${path.slice(homeNorm.length)}`;
-    return path;
 }
 
 /** Starship-style: keep last `depth` components; prefix with `…/` when parents were dropped. */
@@ -1128,18 +1135,8 @@ function applyPathDepth(path: string, depth: number): string {
 export function formatCwdLabel(cwd: string, cwdIcon: string, options?: FormatCwdOptions): string {
     const mode = options?.mode ?? "basename";
     const normalized = normalizeDisplayPath(cwd);
-    const fullPath = (depth = options?.depth ?? 0) => {
-        const home =
-            options?.home ??
-            (() => {
-                try {
-                    return homedir();
-                } catch {
-                    return "";
-                }
-            })();
-        return applyPathDepth(toHomePath(normalized, home), depth);
-    };
+    const fullPath = (depth = options?.depth ?? 0) =>
+        applyPathDepth(shortenHome(normalized), depth);
     let pathText: string;
     if (mode === "full") {
         pathText = fullPath();

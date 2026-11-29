@@ -1839,7 +1839,7 @@ function parseEditorBorder(
     return match?.[1] ? { count: match[1] } : undefined;
 }
 
-function renderEditorBorder$ui(
+function renderScrollIndicator(
     width: number,
     direction: keyof ViewportCounts,
     count: string | undefined,
@@ -2182,14 +2182,14 @@ export function renderPolishedEditorFrame({
         }
     };
     const top = renderBorder(
-        renderEditorBorder$ui(
+        renderScrollIndicator(
             width,
             "above",
             config.components.editor.viewportIndicators ? viewport.above : undefined,
         ),
     );
     const bottom = renderBorder(
-        renderEditorBorder$ui(
+        renderScrollIndicator(
             width,
             "below",
             config.components.editor.viewportIndicators ? viewport.below : undefined,

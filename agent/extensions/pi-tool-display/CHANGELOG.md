@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **2026-11-17 — the native user-message box.** `wiring.ts` no longer patches `UserMessageComponent`:
-  zentui owns the user prompt (`components.userMessages` in `agent/ext-config/zentui.json`), and its
+  zentui owns the user prompt (`config.components.userMessages` in `agent/extensions/zentui/config.ts`), and its
   patched render replaced this fork's box, leaving the box installed but unreachable. Removed with
   it: the `user-message-box*` sections, `registerNativeUserMessageBox`, the `ansi-utils` section only
   that box used, and `TOOL_DISPLAY_CONFIG.enableNativeUserMessageBox`. The extension now registers no

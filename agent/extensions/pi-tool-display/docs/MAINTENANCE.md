@@ -66,7 +66,8 @@ smoke script + a manual render pass.
 
 ## Do not touch (owned elsewhere)
 
-- `agent/ext-config/zentui.json` — zentui owns the editor, footer, user messages and selector borders. The whole
+- `agent/extensions/zentui/**` — zentui owns the editor, footer, user messages and selector borders through
+  `config.ts` (the component config is baked there; it no longer reads a JSON file). The whole
   point of this fork is that pi-style's tool cards do not disturb it.
 - `agent/themes/**`, `agent/settings.json` (packages/theme), `agent/npm/**` — not part of this
   extension's work.
