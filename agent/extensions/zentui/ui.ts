@@ -1,6 +1,7 @@
-import * as PiCodingAgent from "@earendil-works/pi-coding-agent";
 import {
     UserMessageComponent,
+    ModelSelectorComponent,
+    SettingsSelectorComponent,
     CustomEditor,
     type Theme,
     type ThemeColor,
@@ -241,17 +242,13 @@ export function removePrototypePatch(
 }
 
 type PatchableSelectorPrototype = {
-    render: (width: number) => string[];
+    render: (width: number) => readonly string[];
 };
 
 type Cleanup = () => void;
 
 function selectorPrototypes(): PatchableSelectorPrototype[] {
-    const exports = PiCodingAgent as unknown as Record<string, unknown>;
-    return ["ModelSelectorComponent", "SettingsSelectorComponent"].flatMap((name) => {
-        const value = exports[name] as { prototype?: PatchableSelectorPrototype } | undefined;
-        return value?.prototype ? [value.prototype] : [];
-    });
+    return [ModelSelectorComponent.prototype, SettingsSelectorComponent.prototype];
 }
 
 function isHorizontalBorderLine(line: string): boolean {
@@ -275,7 +272,7 @@ function renderBorderLine(
     return renderEditorBorder(text);
 }
 
-export function patchSelectorBorderStyle(
+function patchSelectorBorderStyle(
     prototype: PatchableSelectorPrototype,
     getTheme?: () => Theme | undefined,
     getConfig?: () => ZentuiConfig,
@@ -285,7 +282,7 @@ export function patchSelectorBorderStyle(
         "render",
         "selector-border-render",
         ({ predecessor, receiver, args }) => {
-            const lines = Reflect.apply(predecessor, receiver, args) as string[];
+            const lines = Reflect.apply(predecessor, receiver, args) as readonly string[];
             const width = args[0];
             if (
                 !Array.isArray(lines) ||
@@ -997,8 +994,6 @@ function themeFg(theme: Theme | undefined, color: ThemeColor, text: string): str
 
 export function makeMarkdownTheme(theme: Theme | undefined): MarkdownTheme {
     return {
-        // OMP Markdown also requires its host symbol palette and additional native hooks.
-        ...("describe" in Markdown.prototype ? PiCodingAgent.getMarkdownTheme() : {}),
         heading: (text) => themeFg(theme, "mdHeading", text),
         link: (text) => themeFg(theme, "mdLink", text),
         linkUrl: (text) => themeFg(theme, "mdLinkUrl", text),
@@ -1027,21 +1022,17 @@ function renderMarkdown(input: UserMessageStyleRenderInput, width: number): read
         markdown?.defaultTextStyle ?? {
             color: (content) => themeFg(theme, "userMessageText", content),
         },
-        // OMP's native Markdown uses the sixth argument for numeric code-block
-        // indentation, not Pi's parser options. Leave its supported default intact.
-        "describe" in Markdown.prototype
-            ? undefined
-            : {
-                  ...markdown?.options,
-                  preserveOrderedListMarkers: true,
-                  preserveBackslashEscapes: true,
-                  ...(transform
-                      ? {
-                            transform: (source: string, availableWidth: number) =>
-                                sanitizeUserMessageSourceText(transform(source, availableWidth)),
-                        }
-                      : {}),
-              },
+        {
+            ...markdown?.options,
+            preserveOrderedListMarkers: true,
+            preserveBackslashEscapes: true,
+            ...(transform
+                ? {
+                      transform: (source: string, availableWidth: number) =>
+                          sanitizeUserMessageSourceText(transform(source, availableWidth)),
+                  }
+                : {}),
+        },
     );
     const lines = renderer.render(Math.max(1, width));
     return lines.length > 0 ? lines : [""];
@@ -1221,7 +1212,6 @@ const OSC133_ZONE_FINAL = "\x1b]133;C\x07";
 
 type PatchableUserMessagePrototype = {
     children?: unknown[];
-    describe?: () => unknown;
 };
 
 type Cleanup$usermessage = () => void;
@@ -1340,42 +1330,7 @@ function nativeMarkdown(instance: PatchableUserMessagePrototype):
           input: UserMessageStyleRenderInput["markdown"];
       }
     | undefined {
-    // OMP keeps Markdown state in ECMAScript private fields. Its public native
-    // description exposes the complete source without truncated debug previews.
-    const direct = instance.children;
-    if (
-        Array.isArray(direct) &&
-        direct.length === 1 &&
-        isRecord(direct[0]) &&
-        typeof direct[0].describe === "function" &&
-        isRecord(instance) &&
-        typeof instance.describe === "function"
-    ) {
-        const bubble = Reflect.apply(instance.describe, instance, []);
-        const source = Reflect.apply(direct[0].describe, direct[0], []);
-        if (
-            !isRecord(bubble) ||
-            !isRecord(bubble.p) ||
-            bubble.p.role !== "omp.user" ||
-            !Array.isArray(bubble.c) ||
-            !bubble.c.every(
-                (child) =>
-                    isRecord(child) &&
-                    (child.k === "md" || (isRecord(child.p) && child.p.role === "omp.user.tools")),
-            ) ||
-            !isRecord(source) ||
-            source.k !== "md" ||
-            !isRecord(source.p) ||
-            typeof source.p.text !== "string"
-        )
-            return undefined;
-        return {
-            renderer: direct[0] as unknown as Markdown,
-            text: source.p.text,
-            input: undefined,
-        };
-    }
-    const children = direct;
+    const children = instance.children;
     if (!Array.isArray(children) || children.length !== 1) return undefined;
     // Pi >=1.0 holds the Markdown directly (it pads/colors itself); older Pi
     // wrapped it in a Box. Accept both shapes.
@@ -1628,7 +1583,6 @@ type AutocompleteEditorInternals = {
     debugChildren?: readonly AutocompleteListInternals[];
     isShowingAutocomplete?: () => boolean;
     getPaddingX?: () => number;
-    getBorderStyle?: () => unknown;
 };
 
 type AutocompleteCapture = {
@@ -2085,7 +2039,7 @@ function sliceEditorColumns(line: string, start: number, length: number): string
 
 type NormalizedBaseFrame = PolishedFrameSplit & { nativeFrame: boolean };
 
-/** Both hosts feed the same unframed payload into the existing style renderers. */
+/** Unwrap the predecessor's editor frame so style renderers see only the editor body. */
 function normalizeBaseFrame(
     baseRendered: readonly string[],
     baseWidth: number,
@@ -2095,31 +2049,6 @@ function normalizeBaseFrame(
     trustedBaseFrame: boolean,
 ): NormalizedBaseFrame | undefined {
     if (ownedFrame) return { ...ownedFrame, nativeFrame: false };
-    if (source.getBorderStyle?.() === "band") {
-        if (!trustedBaseFrame && source.getPaddingX?.() !== 0) return undefined;
-        const autocomplete = autocompleteCount(source, capture, baseRendered, baseWidth);
-        if (!autocomplete.known) return undefined;
-        const end = baseRendered.length - autocomplete.count;
-        if (end < 2) return undefined;
-        const editorLines: string[] = [];
-        for (let index = 1; index < end; index++) {
-            const row = baseRendered[index];
-            const plain = ansiStrippedText(row.replaceAll(CURSOR_MARKER, ""));
-            if (!plain.startsWith(index === 1 ? "╰─ " : "   ")) return undefined;
-            const rowWidth = visibleWidth(row.replaceAll(CURSOR_MARKER, ""));
-            if (rowWidth < 3 || rowWidth > baseWidth) return undefined;
-            const content = sliceEditorColumns(row, 3, rowWidth - 3);
-            if (content === undefined) return undefined;
-            editorLines.push(content);
-        }
-        return {
-            editorLines,
-            trailingLines: capturedAutocompleteLines(capture, baseRendered, autocomplete.count),
-            viewport: {},
-            nativeFrame: true,
-            nativeStatusLine: baseRendered[0],
-        };
-    }
     const top = ansiStrippedText(baseRendered[0] ?? "");
     if (top.startsWith("╭")) {
         // The native subclass explicitly selects zero padding. A predecessor with
@@ -2128,7 +2057,6 @@ function normalizeBaseFrame(
             !/^╭.*╮$/.test(top) ||
             visibleWidth(top) !== baseWidth ||
             top.includes(CURSOR_MARKER) ||
-            (typeof source.getBorderStyle === "function" && source.getBorderStyle() !== "box") ||
             baseWidth < 4 ||
             (!trustedBaseFrame &&
                 (typeof source.getPaddingX !== "function" || source.getPaddingX() !== 0))
@@ -2162,8 +2090,6 @@ function normalizeBaseFrame(
         }
         return undefined;
     }
-    // Other OMP composer shapes are not Pi frames, even when the source is native.
-    if (typeof source.getBorderStyle === "function") return undefined;
     const autocomplete = autocompleteCount(source, capture, baseRendered, baseWidth);
     if (!autocomplete.known) return undefined;
     const frame =
@@ -2186,9 +2112,8 @@ function rememberNormalizedMouseLayout(
     frame: NormalizedBaseFrame,
     layout: Parameters<typeof rememberEditorMouseLayout>[4],
 ): void {
-    // OMP's merged bottom has different per-row offsets and completion origins.
-    // Until its geometry is exposed, consume decorated clicks rather than send
-    // Pi coordinates to a predecessor's native input handler.
+    // A native frame's rows are not our decorated rows, so decorated clicks are
+    // consumed instead of forwarding Pi coordinates to the predecessor's handler.
     rememberEditorMouseLayout(
         lines,
         baseRendered,
@@ -2544,8 +2469,6 @@ export class PolishedEditor extends CustomEditor {
         private readonly onMetadataDecorationChange: () => void = () => {},
     ) {
         super(tui, theme, keybindings, { paddingX: 0 });
-        // OMP accepts the legacy constructor but ignores its options argument.
-        this.setPaddingX(0);
         this.borderColor = (text: string) => safeThemeFg(uiTheme, "border", text);
         this.uiTheme = uiTheme;
         this.getConfig = getConfig;
@@ -2573,11 +2496,6 @@ export class PolishedEditor extends CustomEditor {
                 configurable: true,
             });
         }
-    }
-
-    /** OMP's native tree adapter falls back to render() for a null description. */
-    describe(): null {
-        return null;
     }
 
     isMetadataDecorated(): boolean {
