@@ -173,7 +173,7 @@ Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJE
 
 Check each plan before finishing:
 
-- **Executable blind**: a model that has never seen this repo could run it from the plan file plus the repo. Anything requiring advisor-session knowledge is inlined.
+- **Executable blind**: a model that has never seen this repo could run it from the plan file plus the repo, deciding nothing itself — a schema, a signature or an error policy left open is a gap, not a detail. Anything requiring advisor-session knowledge is inlined.
 - **Verifiable**: every verification is a command with an expected result, never "make sure it works"; every step names exact files and symbols.
 - **Specific**: STOP conditions describe this plan's actual risks, not boilerplate. Reviewer reading only "Why this matters" + "Done criteria" understands what they approve.
 - **Clean**: no secret values (locations and types only); `Planned at` filled in and its in-scope paths match the Scope section; the executor is told to leave no `TODO`, `FIXME` or plan references in code.

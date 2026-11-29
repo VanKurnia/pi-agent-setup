@@ -8,11 +8,15 @@ The founding rule survives while the skill is active: **the advisor never edits 
 
 ## `review-plan <file>`
 
-Dispatch a `scout` (never review the plan yourself first) with the plan file's absolute path, its full text inlined, the two passes below, and "findings only — no fixes, no edits, no file dumps". Vet the report against the file, then edit `.plans/NNN-*.md` in place. No subagents available → review directly and say so in the report.
+Dispatch a `scout` (never review the plan yourself first) with the plan file's absolute path, its full text inlined, the steps below, and "findings only — no fixes, no edits, no file dumps". No subagents available → review directly and say so in the report.
 
-**Pass 1 — rigor and executability.** Is every excerpt, path and convention inlined, with no reference to chat history? Does every step end in a machine-checkable command and expected result? Do the drift-check SHA and in-scope paths match the Scope section? Are the STOP conditions specific to this plan's risks rather than boilerplate?
+**Paraphrase first.** Before findings, two sentences: what this plan does, and what the code looks like after it. A step the scout cannot paraphrase is a Blocker — a fresh reader who cannot follow the plan is not making a style point.
+
+**Pass 1 — rigor and executability.** Read every path the plan calls current state: a missing file or symbol, or an excerpt that contradicts the live code, is a Blocker — files the plan will create are not findings. Is every excerpt, path and convention inlined, with no reference to chat history? Does every step end in a machine-checkable command and expected result, with nothing left for the executor to decide? Do the drift-check SHA and in-scope paths match the Scope section? Are the STOP conditions specific to this plan's risks rather than boilerplate?
 
 **Pass 2 — simplification and anti-bloat.** Apply [simplify-changes](../../../prompts/simplify-changes.md) as normative: remove or fix any planned change that violates it (speculative indirection, duplication of existing workspace utilities, speculative flexibility, defensive code in trusted paths, restating/tracking comments), and flag significant removals for the approval gate it defines. Name simplify constraints in the plan only where a step must follow them.
+
+**Vet, then edit.** Rejecting a finding needs evidence the scout could have read, and a disagreement about severity is stated, not quietly applied — you wrote this plan, so a reflex to reject is not evidence. Then edit `.plans/NNN-*.md` in place.
 
 ---
 
