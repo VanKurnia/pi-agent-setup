@@ -189,6 +189,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                     published: result.published || undefined,
                     filePath: isFile ? result.filePath : undefined,
                     fileSize: isFile ? result.fileSize : undefined,
+                    nextOffset: isFile ? undefined : result.nextOffset,
                     isError: false,
                 };
                 return {

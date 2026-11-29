@@ -38,6 +38,8 @@ export interface FetchOptions {
     headers?: Record<string, string>;
     format?: OutputFormat;
     maxChars?: number;
+    /** Character offset into the rendered result, for resuming a truncated read. */
+    offset?: number;
     removeImages?: boolean;
     includeReplies?: IncludeRepliesOption;
     proxy?: string;
@@ -68,6 +70,8 @@ export interface BaseFetchResult {
 export interface ContentFetchResult extends BaseFetchResult {
     kind: "content";
     content: string;
+    /** Character offset that continues the content when it was truncated. */
+    nextOffset?: number;
 }
 
 export interface FileFetchResult extends BaseFetchResult {
@@ -286,7 +290,12 @@ export function createBaseFetchToolParameterProperties(defaults: FetchToolDefaul
         ),
         maxChars: Type.Optional(
             Type.Number({
-                description: `Maximum characters to return. Default: ${defaults.maxChars}`,
+                description: `Maximum characters to return per read. Default: ${defaults.maxChars}`,
+            }),
+        ),
+        offset: Type.Optional(
+            Type.Number({
+                description: "Character offset to resume from after a truncated result. Default: 0",
             }),
         ),
         timeoutMs: Type.Optional(
@@ -388,6 +397,9 @@ export const webFetchOutputSchema = Type.Object({
         Type.String({ description: "Set when the page extracted far less than it holds" }),
     ),
     statusCode: Type.Optional(Type.Number({ description: "HTTP status code" })),
+    nextOffset: Type.Optional(
+        Type.Number({ description: "Offset that continues the content when it was truncated" }),
+    ),
     filePath: Type.Optional(Type.String({ description: "Local disk path for downloaded file" })),
     fileSize: Type.Optional(Type.Number({ description: "Size of downloaded file in bytes" })),
     isError: Type.Optional(Type.Boolean({ description: "Whether extraction failed" })),

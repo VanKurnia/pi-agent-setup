@@ -292,9 +292,25 @@ function toPlainText(content: string, format: OutputFormat): string {
     return format === "text" ? markdownToText(content) : content;
 }
 
-export function truncateContent(content: string, maxChars: number): string {
-    const head = truncateChars(content, maxChars);
-    return head === content ? content : `${head}\n\n[... truncated]`;
+export interface ContentSlice {
+    text: string;
+    nextOffset?: number;
+}
+
+/** Slice rendered content from `offset`, reporting where the next read continues. */
+export function paginateContent(content: string, maxChars: number, offset = 0): ContentSlice {
+    const rest = content.slice(offset);
+    const head = truncateChars(rest, maxChars);
+
+    if (head === rest) {
+        return { text: rest };
+    }
+
+    const nextOffset = offset + head.length;
+    return {
+        text: `${head}\n\n[... truncated at character ${nextOffset} of ${content.length}: pass offset ${nextOffset} to continue]`,
+        nextOffset,
+    };
 }
 
 export function buildCompactMetadataHeader(result: FetchResult): string {
@@ -788,10 +804,12 @@ function buildPlainTextResult(
     rawBody: string,
     format: OutputFormat,
     maxChars: number,
+    offset: number,
     browser: string,
     os: string,
 ): FetchResult {
     const normalizedBody = rawBody.replace(/\r\n/g, "\n").trim();
+    const page = paginateContent(renderPlainTextContent(normalizedBody, format), maxChars, offset);
     return {
         kind: "content",
         url: opts.url,
@@ -802,7 +820,8 @@ function buildPlainTextResult(
         site: new URL(finalUrl).hostname,
         language: "",
         wordCount: estimateWordCount(normalizedBody),
-        content: truncateContent(renderPlainTextContent(normalizedBody, format), maxChars),
+        content: page.text,
+        nextOffset: page.nextOffset,
         browser,
         os,
     };
@@ -1352,6 +1371,7 @@ function buildJsonResult(
     rawBody: string,
     format: OutputFormat,
     maxChars: number,
+    offset: number,
     browser: string,
     os: string,
 ): FetchResult | FetchError {
@@ -1361,7 +1381,7 @@ function buildJsonResult(
         return parsedJson;
     }
 
-    const content = truncateContent(renderJsonContent(parsedJson.formatted, format), maxChars);
+    const page = paginateContent(renderJsonContent(parsedJson.formatted, format), maxChars, offset);
 
     return {
         kind: "content",
@@ -1373,7 +1393,8 @@ function buildJsonResult(
         site: new URL(finalUrl).hostname,
         language: "",
         wordCount: estimateWordCount(parsedJson.formatted),
-        content,
+        content: page.text,
+        nextOffset: page.nextOffset,
         browser,
         os,
     };
@@ -1513,6 +1534,7 @@ interface ResolvedFetchOptions extends FetchOptions {
     maxChars: number;
     /** `raw` is only truncated when the caller asked for a cap. */
     maxCharsExplicit: boolean;
+    offset: number;
     removeImages: boolean;
     includeReplies: IncludeRepliesOption;
     timeoutMs: number;
@@ -1532,6 +1554,7 @@ function resolveFetchOptions(opts: FetchOptions): ResolvedFetchOptions {
         format: opts.format ?? DEFAULT_FORMAT,
         maxChars: opts.maxChars ?? DEFAULT_MAX_CHARS,
         maxCharsExplicit: opts.maxChars !== undefined,
+        offset: Math.max(0, Math.trunc(opts.offset ?? 0)),
         removeImages: opts.removeImages ?? false,
         includeReplies: opts.includeReplies ?? DEFAULT_INCLUDE_REPLIES,
         timeoutMs: Math.max(MIN_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
@@ -1544,7 +1567,8 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
         session: FetchSessionLike,
         redirects: RedirectBudget,
     ): Promise<FetchResult | FetchError> {
-        const { browser, os, format, maxChars, removeImages, includeReplies, timeoutMs } = opts;
+        const { browser, os, format, maxChars, offset, removeImages, includeReplies, timeoutMs } =
+            opts;
 
         let parsed: URL;
         try {
@@ -1797,9 +1821,9 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     }
                 }
 
-                const effectiveContent = opts.maxCharsExplicit
-                    ? truncateContent(rawBody, maxChars)
-                    : rawBody;
+                const page = opts.maxCharsExplicit
+                    ? paginateContent(rawBody, maxChars, offset)
+                    : { text: rawBody, nextOffset: undefined };
 
                 const result: FetchResult = {
                     kind: "content",
@@ -1811,7 +1835,8 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     site: new URL(finalUrl).hostname,
                     language: "",
                     wordCount: 0,
-                    content: effectiveContent,
+                    content: page.text,
+                    nextOffset: page.nextOffset,
                     browser,
                     os,
                     contentType: normalizeContentType(contentType) || undefined,
@@ -1860,6 +1885,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     rawBody,
                     format,
                     maxChars,
+                    offset,
                     browser,
                     os,
                 );
@@ -1874,6 +1900,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     rawBody,
                     format,
                     maxChars,
+                    offset,
                     browser,
                     os,
                 );
@@ -1888,6 +1915,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     rawBody,
                     format,
                     maxChars,
+                    offset,
                     browser,
                     os,
                 );
@@ -2060,9 +2088,9 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 }
             }
 
-            let finalContent = truncateContent(plainText, maxChars);
             let finalWordCount = wordCount;
             let finalWarning = warning;
+            let rendered = plainText;
 
             if (opts.view) {
                 // Views read the markdown extraction; executeFetchToolCall already
@@ -2083,12 +2111,14 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                         contentLength: errorContext.contentLength,
                     };
                 }
-                finalContent = truncateContent(viewed.text, maxChars);
+                rendered = viewed.text;
                 finalWordCount = viewed.wordCount;
                 finalWarning = warning
                     ? `${warning} This result is a ${opts.view.kind} view, not the whole document.`
                     : `This result is a ${opts.view.kind} view: ${wordCount} words were extracted from the page.`;
             }
+
+            const page = paginateContent(rendered, maxChars, offset);
 
             const result: FetchResult = {
                 kind: "content",
@@ -2100,7 +2130,8 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 site: extracted?.site ?? "",
                 language: extracted?.language ?? "",
                 wordCount: finalWordCount,
-                content: finalContent,
+                content: page.text,
+                nextOffset: page.nextOffset,
                 browser,
                 os,
                 warning: finalWarning,
@@ -2174,6 +2205,7 @@ function buildFetchOptionsFromParams(
         os,
         headers: params.headers,
         maxChars: params.maxChars ?? defaults.maxChars,
+        offset: params.offset,
         format: params.format ?? DEFAULT_FORMAT,
         removeImages: params.removeImages ?? defaults.removeImages,
         includeReplies: params.includeReplies ?? defaults.includeReplies,
