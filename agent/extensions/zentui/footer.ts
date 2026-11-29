@@ -4,12 +4,10 @@ import {
     componentColor,
     FOOTER_FORMAT_ALIASES,
     FOOTER_FORMAT_VARIABLES,
-    isHostTemplateVariable,
     renderStyleForSource,
     type ModelLabelSource,
     type SeparatorStyle,
     type ZentuiConfig,
-    type HostTemplateValues,
 } from "./config.ts";
 import {
     buildTokenLabel,
@@ -444,7 +442,6 @@ export function installFooter(
         getFastMode?: () => string | undefined;
         getLiveContext?: () => LiveContextOverride | undefined;
         getCustomVariables?: () => ReadonlyMap<string, string>;
-        getHostTemplateValues?: (names: ReadonlySet<string>) => HostTemplateValues | undefined;
         onDispose?: () => void;
         onProjectChanged?: () => void;
         beforeRender?: () => void;
@@ -582,8 +579,6 @@ export function installFooter(
                     allStatus || aheadBehind ? gitStatusColor(`[${allStatus}${aheadBehind}]`) : "";
                 const renderBuiltInVariable = (name: string): string => {
                     const canonical = FOOTER_FORMAT_ALIASES[name] ?? name;
-                    if (isHostTemplateVariable(canonical))
-                        return builtinSnapshots.get(canonical) ?? "";
                     switch (canonical) {
                         case "cwd":
                             return cwdLabel;

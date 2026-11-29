@@ -19,7 +19,6 @@ import {
     safeThemeFg,
     type ZentuiConfig,
     type EditorStyle,
-    type HostTemplateValues,
 } from "./config.ts";
 import { stripAnsi } from "../shared/strip-ansi.ts";
 import {
@@ -39,9 +38,6 @@ import {
 import {
     resolveUserMessageRailGlyph,
     renderEditorMetadataFormatSplit,
-    sanitizeEditorMetadataText,
-    collectFooterFormatReferences,
-    parseFooterFormat,
     bashModeLabel,
     resolveEditorFrameRailGlyph,
     type EditorMetadataZones,
@@ -1619,16 +1615,7 @@ export type EditorMeta = {
     modelLabel: string;
     modelId?: string;
     modelName?: string;
-    fastMode?: string;
     providerLabel: string;
-    sessionName?: string;
-    contextPercent?: number;
-    contextWindow?: number;
-    inputTokens?: number;
-    outputTokens?: number;
-    cacheHitRate?: number;
-    customVariables?: ReadonlyMap<string, string>;
-    hostTemplateValues?: HostTemplateValues;
 };
 
 export type PolishedEditorFrameOptions = {
@@ -1872,14 +1859,6 @@ function isLowRailPolishedStyle(style: EditorStyle): boolean {
 
 function isShellModeInput(text: string): boolean {
     return bashModeLabel(text) !== "";
-}
-
-export function editorWantsContext(config: ZentuiConfig): boolean {
-    const editor = config.components.editor;
-    if (!editor.enabled) return false;
-    return collectFooterFormatReferences(
-        parseFooterFormat(sanitizeEditorMetadataText(editor.styles[editor.style].metadataFormat)),
-    ).has("context");
 }
 
 function selectedPolishedConfig(config: ZentuiConfig) {
@@ -2334,7 +2313,7 @@ export function renderPolishedEditorFrame({
     );
     const innerWidth = Math.max(0, width - railWidth);
     const lowRailContinuation = " ".repeat(promptWidth);
-    const renderMetadata = (includeCustom = true) =>
+    const renderMetadata = () =>
         renderEditorMetadataFormatSplit(
             selectedPolishedConfig(config)?.metadataFormat ??
                 config.components.editor.styles.opencode.metadataFormat,
@@ -2344,33 +2323,12 @@ export function renderPolishedEditorFrame({
                 modelName: modelMeta.modelName ?? "",
                 provider: modelMeta.providerLabel,
                 thinking: thinkingLevel ?? "",
-                fastMode: modelMeta.fastMode,
-                sessionName: modelMeta.sessionName ?? "",
-                contextPercent: modelMeta.contextPercent,
-                contextWindow: modelMeta.contextWindow,
-                inputTokens: modelMeta.inputTokens,
-                outputTokens: modelMeta.outputTokens,
-                cacheHitRate: modelMeta.cacheHitRate,
-                customVariables: includeCustom ? modelMeta.customVariables : undefined,
-                hostTemplateValues: modelMeta.hostTemplateValues,
             },
             uiTheme,
             config,
             shellMode,
         );
-    let metadataZones = renderMetadata();
-    // Extension values are never clipped away.
-    const metadataBudget = isLowRailPolishedStyle(config.components.editor.style)
-        ? width - 1
-        : innerWidth;
-    const naturalWidth = () =>
-        Object.values(metadataZones).reduce((sum, zone) => sum + visibleWidth(zone), 0) +
-        Object.values(metadataZones).filter(Boolean).length -
-        1 +
-        (rightStatus ? visibleWidth(rightStatus) + 1 : 0);
-    // Configured extension values yield whole before any built-in metadata is cropped.
-    const includeCustom = naturalWidth() <= metadataBudget;
-    if (!includeCustom) metadataZones = renderMetadata(false);
+    const metadataZones = renderMetadata();
     const lowRailMeta = composeEditorMetadataLine(
         metadataZones,
         rightStatus,

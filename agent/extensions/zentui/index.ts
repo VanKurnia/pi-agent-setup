@@ -9,11 +9,7 @@ import { config, FOOTER_FORMAT_ALIASES, type PolishedTuiConfig } from "./config.
 import { type EditorTransferFailureReason, replaceEditorComponentWithExpandedText } from "./ui.ts";
 import { installFooter } from "./footer.ts";
 import { compiledFooterFormat } from "./format.ts";
-import {
-    buildSessionDurationLabel,
-    EventUsageTotalsController,
-    resolveContextUsage,
-} from "./format.ts";
+import { buildSessionDurationLabel, EventUsageTotalsController } from "./format.ts";
 import { emptyGitStatus, readGitStatus } from "./format.ts";
 import { LayeredEditorConsumer } from "./ui.ts";
 import { LiveContextController } from "./footer.ts";
@@ -34,7 +30,7 @@ import {
     syncState,
     syncUsageState,
 } from "./footer.ts";
-import { editorWantsContext, PolishedEditor, WrappedPolishedEditor } from "./ui.ts";
+import { PolishedEditor, WrappedPolishedEditor } from "./ui.ts";
 import { installUserMessageStyle, removeUserMessageStyle } from "./ui.ts";
 
 const ZENTUI_EDITOR_FACTORY = Symbol.for("pi-zentui.editor-factory");
@@ -174,23 +170,12 @@ export default function (pi: ExtensionAPI) {
         requestFooterRender?.();
     });
     const getCurrentConfig = () => currentConfig;
-    const getEditorContextMetadata = (ctx: ExtensionContext) => {
-        const context = editorWantsContext(currentConfig)
-            ? resolveContextUsage(ctx, liveContext.get())
-            : undefined;
-        return { contextPercent: context?.percent, contextWindow: context?.contextWindow };
-    };
-    const getEditorMeta = (ctx: ExtensionContext) => {
+    const getEditorMeta = () => {
         return {
             modelLabel: modelLabelFor(state, currentConfig.components.editor.modelLabel),
             modelId: state.modelId,
             modelName: state.modelName,
             providerLabel: state.providerLabel,
-            sessionName: ctx.sessionManager.getSessionName() ?? "",
-            ...getEditorContextMetadata(ctx),
-            inputTokens: state.usageTotals.input,
-            outputTokens: state.usageTotals.output,
-            cacheHitRate: state.usageTotals.latestCacheHitRate,
         };
     };
     const getThinkingLevel = () =>
@@ -468,7 +453,7 @@ export default function (pi: ExtensionAPI) {
                 keybindings,
                 sessionTheme,
                 getCurrentConfig,
-                () => getEditorMeta(activeTuiContext ?? ctx),
+                getEditorMeta,
                 getThinkingLevel,
             );
             registerConstructedEditor(ctx, factory, generation, editor, tui);
@@ -491,7 +476,7 @@ export default function (pi: ExtensionAPI) {
                 baseFactory(tui, theme, keybindings),
                 sessionTheme,
                 getCurrentConfig,
-                () => getEditorMeta(activeTuiContext ?? ctx),
+                getEditorMeta,
                 getThinkingLevel,
             );
             registerConstructedEditor(ctx, factory, generation, editor, tui);

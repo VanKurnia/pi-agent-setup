@@ -1,6 +1,4 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
-import { randomUUID } from "node:crypto";
-import { stripVTControlCharacters } from "node:util";
 
 type ThemeLike = {
     fg(color: string, text: string): string;
@@ -485,162 +483,6 @@ export function editorShellColor(config: ZentuiConfig): {
     };
 }
 
-function normalizeStatusWhitespace(value: string): string {
-    return value
-        .replace(/[\r\n\t\f\v]+/g, " ")
-        .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
-        .replace(/\s+/g, " ")
-        .trim();
-}
-
-function sanitizeExtensionStatusText(value: string): string {
-    return normalizeStatusWhitespace(stripVTControlCharacters(value));
-}
-
-function sanitizeExtensionStatusOriginalText(value: string): string {
-    // Preserve only SGR and HTTP(S) OSC 8 links. Never pass title/clipboard/cursor controls.
-    const marker = `__ZENTUI_${randomUUID()}_`;
-    const sequences: Array<{ sequence: string; url: string | undefined }> = [];
-    const protectedValue = value.replace(
-        /\x1b\[[0-9;:]*m|\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)/g,
-        (sequence, url: string | undefined) =>
-            `${marker}${sequences.push({ sequence, url }) - 1}__`,
-    );
-    const cleaned = normalizeStatusWhitespace(stripVTControlCharacters(protectedValue));
-    let activeLink = false;
-    const restored = cleaned.replace(new RegExp(`${marker}(\\d+)__`, "g"), (_match, index) => {
-        const entry = sequences[Number(index)];
-        if (!entry) return "";
-        const { sequence, url } = entry;
-        if (url === undefined) return sequence;
-        const close = activeLink ? "\x1b]8;;\x07" : "";
-        activeLink = false;
-        if (!url || /[\s\x00-\x1f\x7f-\x9f]/.test(url)) return close;
-        try {
-            const parsed = new URL(url);
-            if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return close;
-            activeLink = true;
-            return `${close}\x1b]8;;${parsed.href}\x07`;
-        } catch {
-            return close;
-        }
-    });
-    const result = restored + (activeLink ? "\x1b]8;;\x07" : "");
-    return sanitizeExtensionStatusText(result).length > 0 ? result : "";
-}
-
-export const MAX_CUSTOM_VARIABLES = 16;
-
-export const MAX_CUSTOM_VARIABLE_KEY_CODE_UNITS = 64;
-
-export type CustomVariableColorMode = "original" | "zentui";
-
-/** A safe single-line value, closing publisher links and styles before adjacent frame content. */
-export function sanitizeCustomVariableText(
-    value: string,
-    colorMode: CustomVariableColorMode = "original",
-): string {
-    if (colorMode === "zentui") return sanitizeExtensionStatusText(value);
-    const text = sanitizeExtensionStatusOriginalText(value);
-    let lastSgr: string | undefined;
-    for (const match of text.matchAll(/\x1b\[[0-9;:]*m/g)) lastSgr = match[0];
-    return lastSgr && lastSgr !== "\x1b[0m" && lastSgr !== "\x1b[m" ? `${text}\x1b[0m` : text;
-}
-
-export type CustomValueColors = Readonly<Record<string, ColorSpec>>;
-
-const MAX_CUSTOM_VALUE_COLOR_STYLE_CODE_UNITS = 4096;
-
-const excludedKeys = new Set(["__proto__", "constructor", "prototype"]);
-
-function isPublisherKey(key: string): boolean {
-    return (
-        typeof key === "string" &&
-        key.length > 0 &&
-        key.length <= MAX_CUSTOM_VARIABLE_KEY_CODE_UNITS &&
-        !excludedKeys.has(key) &&
-        !/[\s\x00-\x20\x7f-\x9f]/.test(key)
-    );
-}
-
-function isStyle(value: unknown): value is ColorSpec {
-    return (
-        typeof value === "string" &&
-        value.length <= MAX_CUSTOM_VALUE_COLOR_STYLE_CODE_UNITS &&
-        isSupportedColorSpec(value)
-    );
-}
-
-/** Resolve by stable publisher ID, never an alias or prototype lookup. Empty is an override. */
-export function customValueColor(
-    colors: CustomValueColors | undefined,
-    key: string,
-): ColorSpec | undefined {
-    try {
-        if (!colors || typeof colors !== "object" || Array.isArray(colors) || !isPublisherKey(key))
-            return undefined;
-        const descriptor = Object.getOwnPropertyDescriptor(colors, key);
-        return descriptor?.enumerable && "value" in descriptor && isStyle(descriptor.value)
-            ? descriptor.value
-            : undefined;
-    } catch {
-        return undefined;
-    }
-}
-
-export function renderCustomValue(options: {
-    key: string;
-    raw: string;
-    colors?: CustomValueColors;
-    mode: CustomVariableColorMode;
-    theme: ThemeLike;
-    source: ColorSource;
-    fallbackStyle: ColorSpec;
-}): string {
-    const { key, raw, colors, mode, theme, source, fallbackStyle } = options;
-    const override = customValueColor(colors, key);
-    // An explicit override replaces all publisher SGR and links, including resets.
-    const text = sanitizeCustomVariableText(raw, override === undefined ? mode : "zentui");
-    if (!text) return "";
-    if (override !== undefined) return renderStyleForSource(theme, source, override, text);
-    return mode === "zentui" ? renderStyleForSource(theme, source, fallbackStyle, text) : text;
-}
-
-/** Owner-local aliases reserve builtins, except the backward-compatible ci alias. */
-export function normalizeTemplateVariables(
-    value: unknown,
-    reserved: readonly string[],
-): Record<string, string> {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-    const excluded = new Set([
-        ...reserved,
-        "__proto__",
-        "constructor",
-        "prototype",
-        "fill",
-        "wrap",
-        "wrap_sep",
-        "join_sep",
-        "extensions",
-    ]);
-    return Object.fromEntries(
-        Object.entries(value)
-            .filter(
-                ([name, key]) =>
-                    /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(name) &&
-                    (!excluded.has(name) || name === "ci") &&
-                    typeof key === "string" &&
-                    key.length > 0 &&
-                    key.length <= MAX_CUSTOM_VARIABLE_KEY_CODE_UNITS &&
-                    !/[\s\x00-\x20\x7f-\x9f]/.test(key),
-            )
-            .slice(0, MAX_CUSTOM_VARIABLES),
-    );
-}
-
-/** Internal width-equivalent probes survive packing only when a complete value fits.
- * Probes are restored before any terminal output; publisher strings are never parsed as probes.
- */
 export type IconGlyphs = {
     cwd: string;
     git: string;
@@ -703,55 +545,6 @@ export function resolveConfiguredIcons(overrides: Partial<IconGlyphs> = {}): Res
 }
 
 /** Explicit Zentui template names; host segment IDs are not template aliases. */
-export const HOST_TEMPLATE_VARIABLES = [
-    "session_id",
-    "pr_number",
-    "pr_url",
-    "ci",
-    "subagent_count",
-    "token_rate",
-    "active_time",
-    "hostname",
-    "usage_quota",
-    "collaboration",
-    "stream_state",
-    "vim_mode",
-    "plan_mode",
-    "prewalk_mode",
-    "goal_mode",
-    "vibe_mode",
-    "loop_mode",
-] as const;
-
-export type HostTemplateVariable = (typeof HOST_TEMPLATE_VARIABLES)[number];
-
-export type HostTemplateValues = Readonly<Partial<Record<HostTemplateVariable, string>>>;
-
-const names: ReadonlySet<string> = new Set(HOST_TEMPLATE_VARIABLES);
-
-export function isHostTemplateVariable(name: string): name is HostTemplateVariable {
-    return names.has(name);
-}
-
-/** New roles have no legacy shared-color key; consumers supply their existing safe fallback. */
-export function liveMetadataColor(
-    config: ZentuiConfig,
-    owner: "editor" | "footer",
-    name: string,
-): string | undefined {
-    const role =
-        name === "pr_number"
-            ? "prNumber"
-            : name === "pr_url"
-              ? "prUrl"
-              : name === "ci"
-                ? "ci"
-                : name === "token_rate"
-                  ? "tokenRate"
-                  : undefined;
-    return role ? componentColor(config, owner, role) : undefined;
-}
-
 export type ColorSpec = string;
 
 export type ColorSource = "theme" | "terminal";
@@ -776,8 +569,6 @@ export type CompletionMenuStyle = "native" | "palette";
 
 export type CompactFooterMaxLines = 1 | 2 | 3 | "unlimited";
 
-export type ExtensionStatusColorMode = "zentui" | "original";
-
 export const DEFAULT_COMPACT_FOOTER_FORMAT =
     "$cwd$wrap(in $session_name)$wrap(on $git_branch) $git_status$fill$context$wrap_sep$tokens";
 
@@ -791,29 +582,18 @@ export type GitBranchMaxLength = "full" | number;
 
 export type GitBranchConfig = { maxLength: GitBranchMaxLength };
 
-export type TemplateVariableConfig = {
-    variables?: Record<string, string>;
-    extensionColorMode?: ExtensionStatusColorMode;
-};
-
 export const OPENCODE_FORMAT_VARIABLES = [
     "model",
     "model_id",
     "model_name",
     "provider",
     "thinking",
-    "fast_mode",
-    "session_name",
-    "context",
-    "tokens",
-    "cache_hit",
     "sep",
     "join_sep",
     "separator",
-    ...HOST_TEMPLATE_VARIABLES,
 ] as const;
 
-export type PolishedEditorStyleConfig = TemplateVariableConfig & {
+export type PolishedEditorStyleConfig = {
     metadataFormat: string;
     completionMenu: CompletionMenuStyle;
 };
@@ -822,7 +602,6 @@ export type PolishedCopyFriendlyEditorStyleConfig = PolishedEditorStyleConfig;
 
 export type EditorComponentConfig = {
     colors?: ComponentColors<"editor">;
-    customValueColors?: CustomValueColors;
     enabled: boolean;
     rail?: string;
     asciiRail?: string;
@@ -859,7 +638,7 @@ export type SelectorBordersComponentConfig = {
     colorSource: ColorSource;
 };
 
-export type StarshipFooterStyleConfig = TemplateVariableConfig & {
+export type StarshipFooterStyleConfig = {
     compactFormat: string;
     compactMaxLines: CompactFooterMaxLines;
     separator: SeparatorStyle;
@@ -870,7 +649,6 @@ export type StarshipFooterStyleConfig = TemplateVariableConfig & {
 
 export type FooterComponentConfig = {
     colors?: ComponentColors<"footer">;
-    customValueColors?: CustomValueColors;
     style: FooterStyle;
     colorSource: ColorSource;
     modelLabel: ModelLabelSource;
@@ -961,7 +739,6 @@ export const FOOTER_FORMAT_VARIABLES = [
     "git_deleted",
     "sep",
     "join_sep",
-    ...HOST_TEMPLATE_VARIABLES,
 ] as const;
 
 export const FOOTER_FORMAT_ALIASES: Record<string, string> = {

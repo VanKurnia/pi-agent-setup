@@ -4,11 +4,6 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
     componentColor,
     editorShellColor,
-    OPENCODE_FORMAT_VARIABLES,
-    renderCustomValue,
-    normalizeTemplateVariables,
-    isHostTemplateVariable,
-    liveMetadataColor,
     EDITOR_ACCENT_FALLBACK,
     renderStyleForSourceOrFallback,
     safeThemeFg,
@@ -18,7 +13,6 @@ import {
     type GitBranchMaxLength,
     type PathDisplayMode,
     type ZentuiConfig,
-    type HostTemplateValues,
 } from "./config.ts";
 import { homedir } from "node:os";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
@@ -1186,15 +1180,6 @@ export type EditorMetadataValues = {
     modelName: string;
     provider: string;
     thinking: string;
-    sessionName: string;
-    fastMode?: string;
-    contextPercent?: number;
-    contextWindow?: number;
-    inputTokens?: number;
-    outputTokens?: number;
-    cacheHitRate?: number;
-    customVariables?: ReadonlyMap<string, string>;
-    hostTemplateValues?: HostTemplateValues;
 };
 
 type RenderedTokens = {
@@ -1366,49 +1351,6 @@ function renderVariable(
     config: ZentuiConfig,
     shellMode = false,
 ): { plain: string; styled: string } {
-    const editor = config.components.editor;
-    const style =
-        editor.style === "opencode-copy-friendly"
-            ? editor.styles[editor.style]
-            : editor.styles.opencode;
-    const aliases = normalizeTemplateVariables(style.variables, OPENCODE_FORMAT_VARIABLES);
-    if (isHostTemplateVariable(name) && !Object.hasOwn(aliases, name)) {
-        const plain = sanitizeEditorMetadataText(values.hostTemplateValues?.[name] ?? "");
-        return {
-            plain,
-            styled: plain
-                ? renderStyleForSourceOrFallback(
-                      uiTheme,
-                      editor.colorSource,
-                      liveMetadataColor(config, "editor", name) ??
-                          componentColor(config, "editor", "border"),
-                      "border",
-                      plain,
-                  )
-                : "",
-        };
-    }
-    if (Object.hasOwn(aliases, name)) {
-        const raw = values.customVariables?.get(aliases[name]) ?? "";
-        const text = renderCustomValue({
-            key: aliases[name],
-            raw,
-            colors: editor.customValueColors,
-            mode: style.extensionColorMode ?? "original",
-            theme: uiTheme,
-            source: editor.colorSource,
-            fallbackStyle: config.colors.extensionStatus,
-        });
-        const plain = sanitizeEditorMetadataText(text);
-        return {
-            plain,
-            styled: plain ? text : "",
-        };
-    }
-    if (name === "fast_mode") {
-        const plain = sanitizeEditorMetadataText(values.fastMode ?? "");
-        return { plain, styled: plain ? safeThemeFg(uiTheme, "accent", plain) : "" };
-    }
     const colorSource = config.components.editor.colorSource;
     const thinking = values.thinking.toLowerCase() === "off" ? "" : values.thinking;
     const raw =
@@ -1422,18 +1364,7 @@ function renderVariable(
                   ? values.provider
                   : name === "thinking"
                     ? thinking
-                    : name === "session_name"
-                      ? values.sessionName
-                      : name === "context"
-                        ? formatContextPercentLabel(values.contextPercent, values.contextWindow)
-                        : name === "tokens"
-                          ? buildSessionTokenLabel({
-                                input: values.inputTokens ?? 0,
-                                output: values.outputTokens ?? 0,
-                            })
-                          : name === "cache_hit"
-                            ? formatCacheHitRate(values.cacheHitRate)
-                            : "";
+                    : "";
     const plain = sanitizeEditorMetadataText(raw);
     if (!plain) return { plain: "", styled: "" };
 
@@ -1478,14 +1409,6 @@ function renderVariable(
                 plain,
             ),
         };
-    }
-    if (
-        name === "session_name" ||
-        name === "context" ||
-        name === "tokens" ||
-        name === "cache_hit"
-    ) {
-        return { plain, styled: safeThemeFg(uiTheme, "border", plain) };
     }
     return { plain: "", styled: "" };
 }
