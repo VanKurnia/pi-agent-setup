@@ -6,12 +6,10 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
 import { config, FOOTER_FORMAT_ALIASES, type PolishedTuiConfig } from "./config.ts";
-import { type EditorTransferFailureReason, replaceEditorComponentWithExpandedText } from "./ui.ts";
 import { installFooter } from "./footer.ts";
 import { compiledFooterFormat } from "./format.ts";
 import { buildSessionDurationLabel, EventUsageTotalsController } from "./format.ts";
 import { emptyGitStatus, readGitStatus } from "./format.ts";
-import { LayeredEditorConsumer } from "./ui.ts";
 import { LiveContextController } from "./footer.ts";
 import {
     createProjectRefreshScheduler,
@@ -21,7 +19,6 @@ import {
     startProjectRefreshInterval,
 } from "./footer.ts";
 import { applyProjectRefreshToState, projectStateSnapshot } from "./footer.ts";
-import { installSelectorBorderStyle, removeSelectorBorderStyle } from "./ui.ts";
 import { SessionLifecycle } from "./footer.ts";
 import {
     createInitialState,
@@ -30,8 +27,15 @@ import {
     syncState,
     syncUsageState,
 } from "./footer.ts";
-import { PolishedEditor, WrappedPolishedEditor } from "./ui.ts";
-import { installUserMessageStyle, removeUserMessageStyle } from "./ui.ts";
+import type {
+    EditorTransferFailureReason,
+    LayeredEditorConsumer as LayeredEditorConsumerType,
+    PolishedEditor as PolishedEditorType,
+    WrappedPolishedEditor as WrappedPolishedEditorType,
+} from "./ui.ts";
+
+type PolishedEditor = PolishedEditorType;
+type WrappedPolishedEditor = WrappedPolishedEditorType;
 
 const ZENTUI_EDITOR_FACTORY = Symbol.for("pi-zentui.editor-factory");
 const ZENTUI_EDITOR_BASE_FACTORY = Symbol.for("pi-zentui.editor-base-factory");
@@ -89,6 +93,15 @@ function isTuiContext(ctx: ExtensionContext): boolean {
 }
 
 export default function (pi: ExtensionAPI) {
+    let uiModule: typeof import("./ui.ts") | undefined;
+    const loadUi = async (): Promise<void> => {
+        uiModule ??= await import("./ui.ts");
+    };
+    const ui = (): typeof import("./ui.ts") => {
+        if (!uiModule) throw new Error("zentui: ui module used before session_start");
+        return uiModule;
+    };
+
     const state: FooterState = createInitialState(emptyGitStatus());
     const sessionLifecycle = new SessionLifecycle();
     const editorOwnerToken = Symbol("zentui-editor-owner");
@@ -148,10 +161,15 @@ export default function (pi: ExtensionAPI) {
         }
     };
 
-    const layeredEditor = new LayeredEditorConsumer<
-        EditorFactory,
-        PolishedEditor | WrappedPolishedEditor
-    >((generation) => sessionLifecycle.isCurrent(generation));
+    let layeredEditor:
+        | LayeredEditorConsumerType<EditorFactory, PolishedEditor | WrappedPolishedEditor>
+        | undefined;
+    const ensureLayeredEditor = () => {
+        layeredEditor ??= new (ui().LayeredEditorConsumer)((generation: number) =>
+            sessionLifecycle.isCurrent(generation),
+        );
+        return layeredEditor;
+    };
     const currentEditorFactory = (): EditorFactory | undefined => {
         try {
             return activeTuiContext?.ui.getEditorComponent();
@@ -161,7 +179,8 @@ export default function (pi: ExtensionAPI) {
     };
     const requestEditorRepaint = () => {
         requestEditorRender?.();
-        if (effectiveEditorEnabled()) layeredEditor.requestRender(currentEditorFactory());
+        if (!effectiveEditorEnabled()) return;
+        layeredEditor?.requestRender(currentEditorFactory());
     };
 
     const getActiveTheme = () => activeTheme;
@@ -308,7 +327,7 @@ export default function (pi: ExtensionAPI) {
         if (userMessageStyleInstalled) return;
         let cleanup: (() => void) | undefined;
         try {
-            cleanup = installUserMessageStyle(getActiveTheme, getCurrentConfig);
+            cleanup = ui().installUserMessageStyle(getActiveTheme, getCurrentConfig);
             cleanupUserMessageStyle = cleanup;
             userMessageStyleInstalled = true;
         } catch {
@@ -342,7 +361,7 @@ export default function (pi: ExtensionAPI) {
         if (selectorBorderStyleInstalled) return;
         let cleanup: (() => void) | undefined;
         try {
-            cleanup = installSelectorBorderStyle(getActiveTheme, getCurrentConfig);
+            cleanup = ui().installSelectorBorderStyle(getActiveTheme, getCurrentConfig);
             cleanupSelectorBorderStyle = cleanup;
             selectorBorderStyleInstalled = true;
         } catch {
@@ -436,7 +455,9 @@ export default function (pi: ExtensionAPI) {
             activeEditor = { editor, factory, generation };
             requestEditorRender = () => tui.requestRender();
         } else if (observed.factory && !isZentuiEditorFactory(observed.factory)) {
-            layeredEditor.attach(observed.factory, generation, editor, () => tui.requestRender());
+            ensureLayeredEditor().attach(observed.factory, generation, editor, () =>
+                tui.requestRender(),
+            );
         }
     };
 
@@ -447,7 +468,7 @@ export default function (pi: ExtensionAPI) {
         const sessionTheme = ctx.ui.theme;
         const generation = sessionLifecycle.currentGeneration();
         const factory = ((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => {
-            const editor: PolishedEditor = new PolishedEditor(
+            const editor: PolishedEditor = new (ui().PolishedEditor)(
                 tui,
                 theme,
                 keybindings,
@@ -472,7 +493,7 @@ export default function (pi: ExtensionAPI) {
         const sessionTheme = ctx.ui.theme;
         const generation = sessionLifecycle.currentGeneration();
         const factory = ((tui: TUI, theme: EditorTheme, keybindings: KeybindingsManager) => {
-            const editor: WrappedPolishedEditor = new WrappedPolishedEditor(
+            const editor: WrappedPolishedEditor = new (ui().WrappedPolishedEditor)(
                 baseFactory(tui, theme, keybindings),
                 sessionTheme,
                 getCurrentConfig,
@@ -492,7 +513,7 @@ export default function (pi: ExtensionAPI) {
         ctx: ExtensionContext,
         factory: EditorFactory | undefined,
     ): EditorChangeResult => {
-        const result = replaceEditorComponentWithExpandedText(ctx.ui, factory);
+        const result = ui().replaceEditorComponentWithExpandedText(ctx.ui, factory);
         return result.ok
             ? result
             : { ok: false, reason: editorTransferFailureMessage(result.reason) };
@@ -683,13 +704,13 @@ export default function (pi: ExtensionAPI) {
         uninstallUserMessages();
         uninstallSelectorBorders();
         try {
-            removeUserMessageStyle();
+            ui().removeUserMessageStyle();
         } catch {
             // Startup alone may supersede a stale registration from an earlier reload.
         }
         {
             try {
-                removeSelectorBorderStyle();
+                ui().removeSelectorBorderStyle();
             } catch {
                 // Startup alone may supersede a stale registration from an earlier reload.
             }
@@ -729,7 +750,7 @@ export default function (pi: ExtensionAPI) {
         if (!ctx || !sessionLifecycle.isCurrent()) return;
         sessionLifecycle.shutdown();
         activeEditor = undefined;
-        layeredEditor.detach();
+        layeredEditor?.detach();
         stopSessionTimer();
         stopProjectRefresh();
 
@@ -781,6 +802,7 @@ export default function (pi: ExtensionAPI) {
     };
 
     pi.on("session_start", async (_event, ctx) => {
+        await loadUi();
         liveContext.clear();
         usageTotals.invalidate();
         const lifecycleGeneration = sessionLifecycle.start();
