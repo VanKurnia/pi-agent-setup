@@ -549,8 +549,6 @@ export type ColorSpec = string;
 
 export type ColorSource = "theme" | "terminal";
 
-export type ContextStyle = "text" | "gauge" | "text+gauge";
-
 export type SeparatorStyle = "pipe" | "dot" | "chevron" | "none";
 
 export type ModelLabelSource = "id" | "name";

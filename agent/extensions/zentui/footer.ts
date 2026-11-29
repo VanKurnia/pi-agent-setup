@@ -527,7 +527,6 @@ export function installFooter(
                 const contextLabel = buildContextDisplayLabel({
                     percent: contextPercent,
                     contextWindow,
-                    style: "text",
                 });
                 const tier = contextColorTier(
                     contextPercent,

@@ -8,7 +8,6 @@ import {
     renderStyleForSourceOrFallback,
     safeThemeFg,
     type CompactFooterMaxLines,
-    type ContextStyle,
     type ContextThresholds,
     type GitBranchMaxLength,
     type PathDisplayMode,
@@ -1025,14 +1024,6 @@ export function contextColorTier(
     return "normal";
 }
 
-export function buildContextGauge(percent: number, width = 10, ascii = false): string {
-    const clamped = Math.max(0, Math.min(100, percent));
-    const filled = Math.round((clamped / 100) * width);
-    const on = ascii ? "#" : "█";
-    const off = ascii ? "-" : "░";
-    return `${on.repeat(filled)}${off.repeat(Math.max(0, width - filled))}`;
-}
-
 export function formatContextPercentLabel(
     percent: number | null | undefined,
     contextWindow: number | undefined,
@@ -1048,22 +1039,9 @@ export function formatContextPercentLabel(
 export function buildContextDisplayLabel(options: {
     percent: number | null | undefined;
     contextWindow: number | undefined;
-    style?: ContextStyle;
-    asciiGauge?: boolean;
 }): string {
-    const { percent, contextWindow, style = "text", asciiGauge = false } = options;
-    if (!contextWindow || contextWindow <= 0) return "--";
-
-    const text = formatContextPercentLabel(percent, contextWindow);
-    const numericPercent =
-        percent === null || percent === undefined || !Number.isFinite(percent)
-            ? 0
-            : Math.max(0, Math.min(100, percent));
-    const gauge = buildContextGauge(numericPercent, 10, asciiGauge);
-
-    if (style === "gauge") return `[${gauge}]`;
-    if (style === "text+gauge") return `[${gauge}] ${text}`;
-    return text;
+    if (!options.contextWindow || options.contextWindow <= 0) return "--";
+    return formatContextPercentLabel(options.percent, options.contextWindow);
 }
 
 export type ContextUsageSnapshot = {
