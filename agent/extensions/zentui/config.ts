@@ -553,10 +553,6 @@ export type SeparatorStyle = "pipe" | "dot" | "chevron" | "none";
 
 export type ModelLabelSource = "id" | "name";
 
-export type EditorStyle = "opencode" | "opencode-copy-friendly";
-
-export type UserMessageStyle = "framed" | "framed-copy-friendly" | "compact" | "labeled";
-
 export type SelectorBorderStyle = "zentui";
 
 export type FooterStyle = "starship";
@@ -591,27 +587,17 @@ export const OPENCODE_FORMAT_VARIABLES = [
     "separator",
 ] as const;
 
-export type PolishedEditorStyleConfig = {
-    metadataFormat: string;
-    completionMenu: CompletionMenuStyle;
-};
-
-export type PolishedCopyFriendlyEditorStyleConfig = PolishedEditorStyleConfig;
-
 export type EditorComponentConfig = {
     colors?: ComponentColors<"editor">;
     enabled: boolean;
     rail?: string;
     asciiRail?: string;
-    style: EditorStyle;
     colorSource: ColorSource;
     borderColorMode: EditorBorderColorMode;
     modelLabel: ModelLabelSource;
     viewportIndicators: boolean;
-    styles: {
-        opencode: PolishedEditorStyleConfig;
-        "opencode-copy-friendly": PolishedCopyFriendlyEditorStyleConfig;
-    };
+    metadataFormat: string;
+    completionMenu: CompletionMenuStyle;
 };
 
 export type UserMessagesComponentConfig = {
@@ -619,14 +605,7 @@ export type UserMessagesComponentConfig = {
     enabled: boolean;
     rail?: string;
     asciiRail?: string;
-    style: UserMessageStyle;
     colorSource: ColorSource;
-    styles: {
-        framed: Record<string, never>;
-        "framed-copy-friendly": Record<string, never>;
-        compact: Record<string, never>;
-        labeled: Record<string, never>;
-    };
 };
 
 export type SelectorBordersComponentConfig = {
@@ -762,27 +741,16 @@ const starshipStyle: StarshipFooterStyleConfig = {
 const components: ComponentsConfig = {
     editor: {
         enabled: true,
-        style: "opencode-copy-friendly",
         colorSource: "theme",
         borderColorMode: "adaptive",
         modelLabel: "id",
         viewportIndicators: true,
-        styles: {
-            opencode: {
-                metadataFormat: "$model  $provider(  $thinking)",
-                completionMenu: "palette",
-            },
-            "opencode-copy-friendly": {
-                metadataFormat: "$model  $provider(  $thinking)",
-                completionMenu: "palette",
-            },
-        },
+        metadataFormat: "$model  $provider(  $thinking)",
+        completionMenu: "palette",
     },
     userMessages: {
         enabled: true,
-        style: "framed-copy-friendly",
         colorSource: "terminal",
-        styles: { framed: {}, "framed-copy-friendly": {}, compact: {}, labeled: {} },
     },
     selectorBorders: { enabled: true, style: "zentui", colorSource: "terminal" },
     footer: {

@@ -15,10 +15,8 @@ import {
     renderStyleForSourceOrFallback,
     EDITOR_ACCENT_FALLBACK,
     renderStyleForSourceOrFallbackStrict,
-    editorShellColor,
     safeThemeFg,
     type ZentuiConfig,
-    type EditorStyle,
 } from "./config.ts";
 import { stripAnsi } from "../shared/strip-ansi.ts";
 import {
@@ -36,10 +34,8 @@ import {
     type TUI,
 } from "@earendil-works/pi-tui";
 import {
-    resolveUserMessageRailGlyph,
     renderEditorMetadataFormatSplit,
     bashModeLabel,
-    resolveEditorFrameRailGlyph,
     type EditorMetadataZones,
 } from "./format.ts";
 
@@ -1034,25 +1030,9 @@ function renderMarkdown(input: UserMessageStyleRenderInput, width: number): read
     return lines.length > 0 ? lines : [""];
 }
 
-function trimMarkdownPadding(line: string): string {
-    return line.replace(/ +((?:\x1b\[[0-?]*[ -/]*[@-~])*)$/, "$1");
-}
-
 function fillLine(content: string, width: number): string {
     const truncated = truncateToWidth(content, Math.max(0, width), "");
     return `${truncated}${" ".repeat(Math.max(0, width - visibleWidth(truncated)))}`;
-}
-
-function accent(theme: Theme | undefined, config: ZentuiConfig, text: string): string {
-    return theme
-        ? renderStyleForSourceOrFallbackStrict(
-              theme,
-              config.components.userMessages.colorSource,
-              componentColor(config, "userMessages", "accent"),
-              EDITOR_ACCENT_FALLBACK,
-              text,
-          )
-        : text;
 }
 
 function border(theme: Theme | undefined, config: ZentuiConfig, text: string): string {
@@ -1067,24 +1047,6 @@ function border(theme: Theme | undefined, config: ZentuiConfig, text: string): s
         : text;
 }
 
-function renderRail(theme: Theme | undefined, config: ZentuiConfig): string {
-    return `${accent(theme, config, resolveUserMessageRailGlyph(config))} `;
-}
-
-function renderFramed(input: UserMessageStyleRenderInput): string[] {
-    const { width, theme, config } = input;
-    if (width <= 0) return [""];
-    const rail = renderRail(theme, config);
-    const contentWidth = Math.max(1, width - visibleWidth(rail));
-    const body = renderMarkdown(input, contentWidth);
-    const row = (line: string) => {
-        const available = Math.max(0, width - visibleWidth(rail));
-        return truncateToWidth(`${rail}${fillLine(line, available)}`, width, "");
-    };
-    const rule = truncateToWidth(border(theme, config, "─".repeat(width)), width, "");
-    return [rule, row(""), ...body.map(row), row(""), rule];
-}
-
 function renderFramedCopyFriendly(input: UserMessageStyleRenderInput): string[] {
     const { width, theme, config } = input;
     if (width <= 0) return [""];
@@ -1096,97 +1058,18 @@ function renderFramedCopyFriendly(input: UserMessageStyleRenderInput): string[] 
     return [rule, "", ...body, "", rule];
 }
 
-function renderCompact(input: UserMessageStyleRenderInput): string[] {
-    const { width, theme, config } = input;
-    if (width <= 0) return [""];
-    const rail = renderRail(theme, config);
-    const railWidth = visibleWidth(rail);
-    if (width <= railWidth) {
-        return renderMarkdown(input, width).map((line) =>
-            truncateToWidth(trimMarkdownPadding(line), width, ""),
-        );
-    }
-    const contentWidth = width - railWidth;
-    return renderMarkdown(input, contentWidth).map((line) =>
-        truncateToWidth(`${rail}${trimMarkdownPadding(line)}`, width, ""),
-    );
-}
-
-function renderLabeled(input: UserMessageStyleRenderInput): string[] {
-    const { width, theme, config } = input;
-    if (width <= 0) return [""];
-    if (width <= 2) {
-        return renderMarkdown(input, width).map((line) => truncateToWidth(line, width, ""));
-    }
-
-    const horizontalPadding = width >= 5 ? 1 : 0;
-    const contentWidth = Math.max(1, width - 2 - horizontalPadding * 2);
-    const body = renderMarkdown(input, contentWidth);
-    const top =
-        width >= 9
-            ? `${border(theme, config, "╭─")}${accent(theme, config, " User ")}${border(
-                  theme,
-                  config,
-                  `${"─".repeat(Math.max(0, width - 9))}╮`,
-              )}`
-            : border(theme, config, `╭${"─".repeat(Math.max(0, width - 2))}╮`);
-    const padding = " ".repeat(horizontalPadding);
-    const side = (line: string) =>
-        `${border(theme, config, "│")}${padding}${fillLine(line, contentWidth)}${padding}${border(
-            theme,
-            config,
-            "│",
-        )}`;
-    const bottom = border(theme, config, `╰${"─".repeat(Math.max(0, width - 2))}╯`);
-    return [top, ...body.map(side), bottom];
-}
-
 export function userMessageStyleCacheKey(config: ZentuiConfig): string {
     const messages = config.components.userMessages;
-    switch (messages.style) {
-        case "framed":
-            return [
-                "framed",
-                messages.colorSource,
-                componentColor(config, "userMessages", "accent") ?? "<inherit>",
-                componentColor(config, "userMessages", "border") ?? "<inherit>",
-                resolveUserMessageRailGlyph(config),
-            ].join("\0");
-        case "framed-copy-friendly":
-            return [
-                "framed-copy-friendly",
-                messages.colorSource,
-                componentColor(config, "userMessages", "border") ?? "<inherit>",
-            ].join("\0");
-        case "compact":
-            return [
-                "compact",
-                messages.colorSource,
-                componentColor(config, "userMessages", "accent") ?? "<inherit>",
-                resolveUserMessageRailGlyph(config),
-            ].join("\0");
-        case "labeled":
-            return [
-                "labeled",
-                messages.colorSource,
-                componentColor(config, "userMessages", "accent") ?? "<inherit>",
-                componentColor(config, "userMessages", "border") ?? "<inherit>",
-                "User:v1",
-            ].join("\0");
-    }
+    return [
+        "framed-copy-friendly",
+        "userMessages",
+        messages.colorSource,
+        componentColor(config, "userMessages", "border") ?? "<inherit>",
+    ].join("\0");
 }
 
 function renderSelectedUserMessageStyle(input: UserMessageStyleRenderInput): string[] {
-    switch (input.config.components.userMessages.style) {
-        case "framed":
-            return renderFramed(input);
-        case "framed-copy-friendly":
-            return renderFramedCopyFriendly(input);
-        case "compact":
-            return renderCompact(input);
-        case "labeled":
-            return renderLabeled(input);
-    }
+    return renderFramedCopyFriendly(input);
 }
 
 export function renderUserMessageStyle(input: UserMessageStyleRenderInput): string[] {
@@ -1853,21 +1736,8 @@ function fillLine$ui(content: string, width: number): string {
     return `${truncated}${pad}`;
 }
 
-function isLowRailPolishedStyle(style: EditorStyle): boolean {
-    return style === "opencode-copy-friendly";
-}
-
 function isShellModeInput(text: string): boolean {
     return bashModeLabel(text) !== "";
-}
-
-function selectedPolishedConfig(config: ZentuiConfig) {
-    switch (config.components.editor.style) {
-        case "opencode":
-            return config.components.editor.styles.opencode;
-        case "opencode-copy-friendly":
-            return config.components.editor.styles["opencode-copy-friendly"];
-    }
 }
 
 function lowRailPrompt(config: ZentuiConfig, uiTheme: Theme, reset: string): string {
@@ -1884,31 +1754,12 @@ function lowRailPrompt(config: ZentuiConfig, uiTheme: Theme, reset: string): str
         : "";
 }
 
-function getEditorChromeWidths(
-    config: ZentuiConfig,
-    uiTheme: Theme,
-    reset: string,
-    shellMode = false,
-) {
-    const lowRail = isLowRailPolishedStyle(config.components.editor.style);
+function getEditorChromeWidths(config: ZentuiConfig, uiTheme: Theme, reset: string) {
     const prompt = lowRailPrompt(config, uiTheme, reset);
-    const chromeColor = shellMode
-        ? editorShellColor(config)
-        : { color: componentColor(config, "editor", "accent"), fallback: EDITOR_ACCENT_FALLBACK };
-    const rail = lowRail
-        ? ""
-        : `${renderStyleForSourceOrFallback(
-              uiTheme,
-              config.components.editor.colorSource,
-              chromeColor.color,
-              chromeColor.fallback,
-              resolveEditorFrameRailGlyph(config),
-          )}${reset} `;
     return {
         prompt,
         promptWidth: visibleWidth(prompt),
-        rail,
-        railWidth: lowRail ? visibleWidth(prompt) : visibleWidth(rail),
+        railWidth: visibleWidth(prompt),
     };
 }
 
@@ -2106,7 +1957,6 @@ function unwrapPolishedFrameOnly(
     lines: string[],
     config: ZentuiConfig,
     uiTheme: Theme,
-    shellMode = false,
 ): { editorLines: string[]; viewport: ViewportCounts } | undefined {
     if (lines.length < 5) return undefined;
     const top = parseEditorBorder(lines[0] ?? "", "above");
@@ -2117,54 +1967,38 @@ function unwrapPolishedFrameOnly(
     const interior = lines.slice(1, -1);
     if (interior.length < 3) return undefined;
 
-    if (isLowRailPolishedStyle(config.components.editor.style)) {
-        if (
-            plainRenderedText(interior[0] ?? "").trim() !== "" ||
-            plainRenderedText(interior.at(-2) ?? "").trim() !== "" ||
-            !(interior.at(-1) ?? "").startsWith(" ")
-        )
-            return undefined;
-
-        const { prompt, promptWidth } = getEditorChromeWidths(config, uiTheme, "\x1b[0m");
-        const continuation = " ".repeat(promptWidth);
-        const content = interior.slice(1, -2);
-        const unwrapped: string[] = [];
-        for (let index = 0; index < content.length; index++) {
-            const prefix = index === 0 ? prompt : continuation;
-            const line = content[index] ?? "";
-            if (prefix && !line.startsWith(prefix)) return undefined;
-            unwrapped.push(prefix ? line.slice(prefix.length) : line);
-        }
-        return { editorLines: unwrapped, viewport };
-    }
-
-    const { rail } = getEditorChromeWidths(config, uiTheme, "\x1b[0m", shellMode);
-    if (!rail || interior.some((line) => !line.startsWith(rail))) return undefined;
-    const unrailed = interior.map((line) => line.slice(rail.length));
     if (
-        plainRenderedText(unrailed[0] ?? "").trim() !== "" ||
-        plainRenderedText(unrailed.at(-2) ?? "").trim() !== ""
+        plainRenderedText(interior[0] ?? "").trim() !== "" ||
+        plainRenderedText(interior.at(-2) ?? "").trim() !== "" ||
+        !(interior.at(-1) ?? "").startsWith(" ")
     )
         return undefined;
-    return { editorLines: unrailed.slice(1, -2), viewport };
+
+    const { prompt, promptWidth } = getEditorChromeWidths(config, uiTheme, "\x1b[0m");
+    const continuation = " ".repeat(promptWidth);
+    const content = interior.slice(1, -2);
+    const unwrapped: string[] = [];
+    for (let index = 0; index < content.length; index++) {
+        const prefix = index === 0 ? prompt : continuation;
+        const line = content[index] ?? "";
+        if (prefix && !line.startsWith(prefix)) return undefined;
+        unwrapped.push(prefix ? line.slice(prefix.length) : line);
+    }
+    return { editorLines: unwrapped, viewport };
+
+    return undefined;
 }
 
 function splitPolishedFrame(
     lines: readonly string[],
     config: ZentuiConfig,
     uiTheme: Theme,
-    shellMode = false,
 ): PolishedFrameSplit | undefined {
     if (!parseEditorBorder(lines[0] ?? "", "above")) return undefined;
 
     for (let bottomIndex = lines.length - 1; bottomIndex >= 4; bottomIndex--) {
         if (!parseEditorBorder(lines[bottomIndex] ?? "", "below")) continue;
-        const frame = unwrapPolishedFrameOnly(
-            lines.slice(0, bottomIndex + 1),
-            config,
-            uiTheme,
-            shellMode,
-        );
+        const frame = unwrapPolishedFrameOnly(lines.slice(0, bottomIndex + 1), config, uiTheme);
         if (frame) return { ...frame, trailingLines: lines.slice(bottomIndex + 1) };
     }
     return undefined;
@@ -2187,11 +2021,7 @@ function inspectPolishedFrameProvenance(
         Boolean(provenance && !provenanceMatches) ||
         LEGACY_SPLIT_POLISHED_FRAME in base ||
         // A predecessor may return cached rows from either input mode.
-        (!ownedFrame &&
-            Boolean(
-                splitPolishedFrame(rendered, config, uiTheme) ||
-                splitPolishedFrame(rendered, config, uiTheme, true),
-            ));
+        (!ownedFrame && Boolean(splitPolishedFrame(rendered, config, uiTheme)));
     return { safe: !unsafe, ownedFrame };
 }
 
@@ -2267,9 +2097,9 @@ function renderPolishedFrame({
         borderColor,
     });
     if (frame.nativeStatusLine !== undefined) lines.unshift(frame.nativeStatusLine);
-    const { railWidth } = getEditorChromeWidths(config, uiTheme, "\x1b[0m", shellMode);
+    const { railWidth } = getEditorChromeWidths(config, uiTheme, "\x1b[0m");
     const completionCount =
-        selectedPolishedConfig(config)?.completionMenu === "palette"
+        config.components.editor.completionMenu === "palette"
             ? omitTrailingNativeCompletionCountRow(autocompleteLines).length
             : autocompleteLines.length;
     rememberNormalizedMouseLayout(lines, baseRendered, frame, {
@@ -2305,18 +2135,12 @@ export function renderPolishedEditorFrame({
     if (width <= 2) return clampRenderedLines(editorLines, width);
     const reset = "\x1b[0m";
     const colorSource = config.components.editor.colorSource;
-    const { prompt, promptWidth, rail, railWidth } = getEditorChromeWidths(
-        config,
-        uiTheme,
-        reset,
-        shellMode,
-    );
+    const { prompt, promptWidth, railWidth } = getEditorChromeWidths(config, uiTheme, reset);
     const innerWidth = Math.max(0, width - railWidth);
     const lowRailContinuation = " ".repeat(promptWidth);
     const renderMetadata = () =>
         renderEditorMetadataFormatSplit(
-            selectedPolishedConfig(config)?.metadataFormat ??
-                config.components.editor.styles.opencode.metadataFormat,
+            config.components.editor.metadataFormat,
             {
                 model: modelMeta.modelLabel,
                 modelId: modelMeta.modelId ?? "",
@@ -2334,7 +2158,6 @@ export function renderPolishedEditorFrame({
         rightStatus,
         Math.max(0, width - 1),
     );
-    const railedMeta = composeEditorMetadataLine(metadataZones, rightStatus, innerWidth);
 
     const renderStaticBorder = (text: string) =>
         renderStyleForSourceOrFallback(
@@ -2373,7 +2196,7 @@ export function renderPolishedEditorFrame({
         ),
     );
     const completionLines =
-        selectedPolishedConfig(config)?.completionMenu === "palette"
+        config.components.editor.completionMenu === "palette"
             ? renderCompletionPalette({
                   lines: autocompleteLines,
                   width,
@@ -2382,26 +2205,18 @@ export function renderPolishedEditorFrame({
                   ownedBackground: false,
               })
             : autocompleteLines;
-    const lines = ["", ...editorLines, "", railedMeta];
-    const renderedLines = isLowRailPolishedStyle(config.components.editor.style)
-        ? [
-              top,
-              "",
-              ...editorLines.map(
-                  (line, index) =>
-                      `${index === 0 ? prompt : lowRailContinuation}${fillLine$ui(line, innerWidth)}`,
-              ),
-              "",
-              ` ${truncateToWidth(lowRailMeta, Math.max(0, width - 1), "")}`,
-              bottom,
-              ...completionLines,
-          ]
-        : [
-              top,
-              ...lines.map((line) => `${rail}${fillLine$ui(line, innerWidth)}`),
-              bottom,
-              ...completionLines,
-          ];
+    const renderedLines = [
+        top,
+        "",
+        ...editorLines.map(
+            (line, index) =>
+                `${index === 0 ? prompt : lowRailContinuation}${fillLine$ui(line, innerWidth)}`,
+        ),
+        "",
+        ` ${truncateToWidth(lowRailMeta, Math.max(0, width - 1), "")}`,
+        bottom,
+        ...completionLines,
+    ];
 
     return clampRenderedLines(renderedLines, width);
 }
@@ -2414,7 +2229,6 @@ export class PolishedEditor extends CustomEditor {
 
     private readonly mouse = new EditorMouseForwarder();
     private metadataDecorated = false;
-    private metadataDecoratedStyle?: EditorStyle;
 
     constructor(
         tui: TUI,
@@ -2457,16 +2271,11 @@ export class PolishedEditor extends CustomEditor {
     }
 
     isMetadataDecorated(): boolean {
-        return (
-            this.metadataDecorated &&
-            this.metadataDecoratedStyle === this.getConfig().components.editor.style
-        );
+        return this.metadataDecorated;
     }
     private reportMetadataDecoration(active: boolean): void {
-        const style = active ? this.getConfig().components.editor.style : undefined;
-        if (this.metadataDecorated === active && this.metadataDecoratedStyle === style) return;
+        if (this.metadataDecorated === active) return;
         this.metadataDecorated = active;
-        this.metadataDecoratedStyle = style;
         this.onMetadataDecorationChange();
     }
 
@@ -2498,7 +2307,7 @@ export class PolishedEditor extends CustomEditor {
         }
 
         const shellMode = isShellModeInput(this.getText());
-        const { railWidth } = getEditorChromeWidths(config, this.uiTheme, "\x1b[0m", shellMode);
+        const { railWidth } = getEditorChromeWidths(config, this.uiTheme, "\x1b[0m");
         const innerWidth = Math.max(0, width - railWidth);
         let captured: { value: readonly string[]; capture?: AutocompleteCapture };
         try {
@@ -2545,7 +2354,6 @@ export class WrappedPolishedEditor implements EditorComponent {
 
     private readonly mouse = new EditorMouseForwarder();
     private metadataDecorated = false;
-    private metadataDecoratedStyle?: EditorStyle;
 
     constructor(
         private readonly base: WrappedEditor,
@@ -2659,16 +2467,11 @@ export class WrappedPolishedEditor implements EditorComponent {
     }
 
     isMetadataDecorated(): boolean {
-        return (
-            this.metadataDecorated &&
-            this.metadataDecoratedStyle === this.getConfig().components.editor.style
-        );
+        return this.metadataDecorated;
     }
     private reportMetadataDecoration(active: boolean): void {
-        const style = active ? this.getConfig().components.editor.style : undefined;
-        if (this.metadataDecorated === active && this.metadataDecoratedStyle === style) return;
+        if (this.metadataDecorated === active) return;
         this.metadataDecorated = active;
-        this.metadataDecoratedStyle = style;
         this.onMetadataDecorationChange();
     }
 
@@ -2698,7 +2501,7 @@ export class WrappedPolishedEditor implements EditorComponent {
         if (width <= 2) return this.renderFallback(this.renderBase(width), width);
 
         const shellMode = isShellModeInput(this.base.getText());
-        const { railWidth } = getEditorChromeWidths(config, this.uiTheme, "\x1b[0m", shellMode);
+        const { railWidth } = getEditorChromeWidths(config, this.uiTheme, "\x1b[0m");
         const innerWidth = Math.max(0, width - railWidth);
         let captured: { value: readonly string[]; capture?: AutocompleteCapture };
         try {
