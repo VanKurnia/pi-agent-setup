@@ -10,10 +10,17 @@ import { createWriteStream } from "node:fs";
 import { chmod, mkdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
-import { pipeline } from "node:stream/promises";
 import { Defuddle } from "defuddle/node";
 import { formatSize } from "@earendil-works/pi-coding-agent";
-import { fetch as wreqFetch } from "wreq-js";
+import {
+    createSession,
+    getOperatingSystems,
+    getProfiles,
+    type BrowserProfile,
+    type EmulationOS,
+    type RequestEvent,
+    type RequestInit as WreqRequestInit,
+} from "wreq-js";
 import { truncateChars } from "../shared/text-format.ts";
 import { parseLinkedomHTML } from "./dom.ts";
 import { applyReadingView, validateReadingViewRequest, type ReadingView } from "./views.ts";
@@ -28,6 +35,7 @@ import {
     DEFAULT_OS,
     DEFAULT_RAW_ACCEPT_HEADER,
     DEFAULT_TIMEOUT_MS,
+    MIN_TIMEOUT_MS,
     decodePercentEncoded,
     estimateWordCount,
     isFileFetchResult,
@@ -37,23 +45,31 @@ import {
     type FetchOptions,
     type FetchResponseLike,
     type FetchResult,
+    type FetchSessionLike,
     type FetchToolDefaults,
+    type IncludeRepliesOption,
     type OutputFormat,
     type WebFetchInput,
 } from "./types.ts";
 
 // ── Runtime Dependencies ───────────────────────────────────────────────
 
-/**
- * wreq-js `fetch` is global-fetch shaped at runtime, but its `RequestInit`
- * accepts a narrower `headers` union. Defuddle hands its own fetches there.
- */
-const extractorFetch = wreqFetch as unknown as typeof globalThis.fetch;
+const KNOWN_PROFILES = new Set<string>(getProfiles());
+const KNOWN_SYSTEMS = new Set<string>(getOperatingSystems());
 
 export const runtimeDependencies: FetchDependencies = {
-    fetch: wreqFetch,
+    createSession,
     defuddle: Defuddle,
 };
+
+/**
+ * Defuddle types its hook as `typeof globalThis.fetch`; a wreq session fetch is
+ * global-fetch shaped at runtime but takes a narrower `RequestInit`. Binding the
+ * session is required: the method reads its own cookie jar and transport.
+ */
+function extractorFetch(session: FetchSessionLike): typeof globalThis.fetch {
+    return session.fetch.bind(session) as unknown as typeof globalThis.fetch;
+}
 
 // ── Formatting ─────────────────────────────────────────────────────────
 
@@ -395,6 +411,7 @@ export function stripExtractorComments(content: string, format: OutputFormat): s
 const HTML_CONTENT_TYPES = ["text/html", "application/xhtml+xml", "text/plain", "text/markdown"];
 
 const MAX_CLIENT_SIDE_REDIRECTS = 5;
+const MAX_SERVER_REDIRECTS = 5;
 const MAX_ALTERNATE_LINK_FALLBACKS = 3;
 const MIN_EXTRACTED_WORDS_BEFORE_ALTERNATE_FALLBACK = 30;
 
@@ -682,100 +699,70 @@ async function streamResponseToFile(
     await mkdir(parse(filePath).dir, { recursive: true });
     let fileSize = 0;
 
-    if (response.body) {
-        const output = createWriteStream(filePath, { flags: "wx", mode: 0o600 });
-        const reader = response.body.getReader();
-        let opened = false;
-
-        try {
-            await new Promise<void>((resolve, reject) => {
-                output.once("open", () => {
-                    opened = true;
-                    resolve();
-                });
-                output.once("error", reject);
-            });
-
-            const finished = new Promise<void>((resolve, reject) => {
-                output.once("finish", () => resolve());
-                output.once("error", reject);
-            });
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) {
-                    break;
-                }
-
-                if (value) {
-                    fileSize += value.byteLength;
-                    if (!output.write(Buffer.from(value))) {
-                        await once(output, "drain");
-                    }
-                }
-            }
-            output.end();
-            await finished;
-            await chmod(filePath, 0o600);
-            return fileSize;
-        } catch (error) {
-            output.destroy();
-            // A name collision happens before any body byte is read, so the response
-            // must stay readable for the caller's retry with the next free name.
-            // Cancelling here would make that retry succeed with a 0-byte file.
-            const isNameCollision =
-                error !== null &&
-                typeof error === "object" &&
-                "code" in error &&
-                error.code === "EEXIST";
-            if (isNameCollision) throw error;
-
-            try {
-                await reader.cancel(error instanceof Error ? error.message : String(error));
-            } catch {
-                // ignore cancellation failures during cleanup
-            }
-            if (opened) {
-                await cleanupPartialFile(filePath);
-            }
-            throw error;
-        } finally {
-            reader.releaseLock();
-        }
+    if (!response.body) {
+        await writeFile(filePath, new Uint8Array(), { mode: 0o600, flag: "wx" });
+        await chmod(filePath, 0o600);
+        return fileSize;
     }
 
-    if (response.readable) {
-        const source = response.readable();
-        source.on("data", (chunk: string | ArrayBufferView) => {
-            fileSize += typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
-        });
-        try {
-            await pipeline(source, createWriteStream(filePath, { flags: "wx", mode: 0o600 }));
-            await chmod(filePath, 0o600);
-            return fileSize;
-        } catch (error) {
-            if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
-                throw error;
-            }
-            await cleanupPartialFile(filePath);
-            throw error;
-        }
-    }
+    const output = createWriteStream(filePath, { flags: "wx", mode: 0o600 });
+    const reader = response.body.getReader();
+    let opened = false;
 
-    const body = response.arrayBuffer
-        ? new Uint8Array(await response.arrayBuffer())
-        : new TextEncoder().encode(await response.text());
-    fileSize = body.byteLength;
     try {
-        await writeFile(filePath, body, { mode: 0o600, flag: "wx" });
+        await new Promise<void>((resolve, reject) => {
+            output.once("open", () => {
+                opened = true;
+                resolve();
+            });
+            output.once("error", reject);
+        });
+
+        const finished = new Promise<void>((resolve, reject) => {
+            output.once("finish", () => resolve());
+            output.once("error", reject);
+        });
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) {
+                break;
+            }
+
+            if (value) {
+                fileSize += value.byteLength;
+                if (!output.write(Buffer.from(value))) {
+                    await once(output, "drain");
+                }
+            }
+        }
+        output.end();
+        await finished;
         await chmod(filePath, 0o600);
         return fileSize;
     } catch (error) {
-        if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
-            throw error;
+        output.destroy();
+        // A name collision happens before any body byte is read, so the response
+        // must stay readable for the caller's retry with the next free name.
+        // Cancelling here would make that retry succeed with a 0-byte file.
+        const isNameCollision =
+            error !== null &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "EEXIST";
+        if (isNameCollision) throw error;
+
+        try {
+            await reader.cancel(error instanceof Error ? error.message : String(error));
+        } catch {
+            // ignore cancellation failures during cleanup
         }
-        await cleanupPartialFile(filePath);
+        if (opened) {
+            await cleanupPartialFile(filePath);
+        }
         throw error;
+    } finally {
+        reader.releaseLock();
     }
 }
 
@@ -1029,15 +1016,6 @@ function extractDomMarkdownFallback(document: Document): string {
         .trim();
 }
 
-type WreqLikeRequestEvent = {
-    type?: string;
-    contentLength?: number | null;
-    downloadedBytes?: number;
-    status?: number;
-    url?: string;
-    message?: string;
-};
-
 type FetchErrorContext = {
     url: string;
     finalUrl?: string;
@@ -1049,12 +1027,6 @@ type FetchErrorContext = {
     contentLength?: number;
     downloadedBytes?: number;
 };
-
-function parseContentLengthHeader(value: string | null): number | undefined {
-    if (!value) return undefined;
-    const parsed = Number.parseInt(value, 10);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-}
 
 function isTimeoutError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error);
@@ -1521,19 +1493,58 @@ async function withInterceptedConsoleError<T>(
     }
 }
 
+function isKnownProfile(value: string): value is BrowserProfile {
+    return KNOWN_PROFILES.has(value);
+}
+
+function isKnownSystem(value: string): value is EmulationOS {
+    return KNOWN_SYSTEMS.has(value);
+}
+
+function invalidOptionError(message: string, url: string): FetchError {
+    return { error: message, code: "invalid_option", phase: "validation", retryable: false, url };
+}
+
+/** Every fetch of one tool call, carrying the emulation and limits resolved once. */
+interface ResolvedFetchOptions extends FetchOptions {
+    browser: BrowserProfile;
+    os: EmulationOS;
+    format: OutputFormat;
+    maxChars: number;
+    /** `raw` is only truncated when the caller asked for a cap. */
+    maxCharsExplicit: boolean;
+    removeImages: boolean;
+    includeReplies: IncludeRepliesOption;
+    timeoutMs: number;
+}
+
+interface RedirectBudget {
+    clientSide: number;
+    serverSide: number;
+    alternateLink: number;
+}
+
+function resolveFetchOptions(opts: FetchOptions): ResolvedFetchOptions {
+    return {
+        ...opts,
+        browser: opts.browser ?? DEFAULT_BROWSER,
+        os: opts.os ?? DEFAULT_OS,
+        format: opts.format ?? DEFAULT_FORMAT,
+        maxChars: opts.maxChars ?? DEFAULT_MAX_CHARS,
+        maxCharsExplicit: opts.maxChars !== undefined,
+        removeImages: opts.removeImages ?? false,
+        includeReplies: opts.includeReplies ?? DEFAULT_INCLUDE_REPLIES,
+        timeoutMs: Math.max(MIN_TIMEOUT_MS, opts.timeoutMs ?? DEFAULT_TIMEOUT_MS),
+    };
+}
+
 export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDependencies) {
     async function fetchWithClientRedirects(
-        opts: FetchOptions,
-        clientSideRedirectCount: number,
-        alternateLinkFallbackCount: number,
+        opts: ResolvedFetchOptions,
+        session: FetchSessionLike,
+        redirects: RedirectBudget,
     ): Promise<FetchResult | FetchError> {
-        const browser = opts.browser ?? DEFAULT_BROWSER;
-        const os = opts.os ?? DEFAULT_OS;
-        const format: OutputFormat = opts.format ?? DEFAULT_FORMAT;
-        const maxChars = opts.maxChars ?? DEFAULT_MAX_CHARS;
-        const removeImages = opts.removeImages ?? false;
-        const includeReplies = opts.includeReplies ?? DEFAULT_INCLUDE_REPLIES;
-        const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+        const { browser, os, format, maxChars, removeImages, includeReplies, timeoutMs } = opts;
 
         let parsed: URL;
         try {
@@ -1568,34 +1579,21 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
             };
         }
 
-        const fetchOptions: Record<string, unknown> = {
-            browser,
-            os,
-            headers: {
-                Accept: resolveAcceptHeader(format),
-                "Accept-Language": DEFAULT_ACCEPT_LANGUAGE_HEADER,
-                ...opts.headers,
-            },
-            redirect: "follow",
-            timeout: timeoutMs,
-        };
-
-        if (opts.proxy) {
-            fetchOptions.proxy = opts.proxy;
-        }
-
-        if (opts.signal) {
-            fetchOptions.signal = opts.signal;
-        }
-
         const errorContext: FetchErrorContext = {
             url: opts.url,
             phase: "connecting",
             timeoutMs,
         };
 
-        try {
-            fetchOptions.onRequestEvent = (event: WreqLikeRequestEvent) => {
+        const requestInit: WreqRequestInit = {
+            headers: {
+                Accept: resolveAcceptHeader(format),
+                "Accept-Language": DEFAULT_ACCEPT_LANGUAGE_HEADER,
+                ...opts.headers,
+            },
+            redirect: "manual",
+            signal: opts.signal,
+            onRequestEvent: (event: RequestEvent) => {
                 if (event.url) {
                     errorContext.finalUrl = event.url;
                 }
@@ -1619,18 +1617,67 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                 ) {
                     errorContext.phase = "loading";
                 }
-            };
-            fetchOptions.captureDiagnostics = true;
-            const response = await dependencies.fetch(opts.url, fetchOptions);
+            },
+        };
+
+        try {
+            const response = await session.fetch(opts.url, requestInit);
 
             errorContext.finalUrl = response.url ?? opts.url;
             errorContext.statusCode = response.status;
             errorContext.statusText = response.statusText;
             errorContext.mimeType =
                 normalizeContentType(response.headers.get("content-type") ?? "") || undefined;
-            errorContext.contentLength =
-                errorContext.contentLength ??
-                parseContentLengthHeader(response.headers.get("content-length"));
+            errorContext.contentLength ??= response.contentLength ?? undefined;
+
+            if (response.status >= 300 && response.status < 400) {
+                const location = response.headers.get("location");
+                if (!location) {
+                    return {
+                        error: `HTTP ${response.status} redirect from ${opts.url} carried no Location header.`,
+                        code: "unexpected_response",
+                        phase: errorContext.phase,
+                        retryable: false,
+                        url: opts.url,
+                        finalUrl: errorContext.finalUrl,
+                        statusCode: response.status,
+                        statusText: response.statusText,
+                        timeoutMs,
+                    };
+                }
+                if (redirects.serverSide >= MAX_SERVER_REDIRECTS) {
+                    return {
+                        error: `Server redirect limit (${MAX_SERVER_REDIRECTS}) exceeded while fetching ${opts.url}.`,
+                        code: "too_many_redirects",
+                        phase: errorContext.phase,
+                        retryable: false,
+                        url: opts.url,
+                        finalUrl: errorContext.finalUrl,
+                        timeoutMs,
+                    };
+                }
+
+                let nextUrl: string;
+                try {
+                    nextUrl = new URL(location, response.url).toString();
+                } catch {
+                    return {
+                        error: `Redirect from ${opts.url} pointed at an unusable Location: ${location}`,
+                        code: "invalid_url",
+                        phase: "validation",
+                        retryable: false,
+                        url: opts.url,
+                        finalUrl: errorContext.finalUrl,
+                        timeoutMs,
+                    };
+                }
+
+                // The recursive call re-runs the protocol and cloud-metadata checks on the target.
+                return fetchWithClientRedirects({ ...opts, url: nextUrl }, session, {
+                    ...redirects,
+                    serverSide: redirects.serverSide + 1,
+                });
+            }
 
             if (!response.ok) {
                 return {
@@ -1672,7 +1719,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
             const rawBody = await response.text();
             const clientSideRedirect = extractClientSideRedirect(rawBody, finalUrl);
             if (clientSideRedirect) {
-                if (clientSideRedirectCount >= MAX_CLIENT_SIDE_REDIRECTS) {
+                if (redirects.clientSide >= MAX_CLIENT_SIDE_REDIRECTS) {
                     return {
                         error: `Client-side redirect limit (${MAX_CLIENT_SIDE_REDIRECTS}) exceeded while fetching ${opts.url}.`,
                         code: "too_many_redirects",
@@ -1686,11 +1733,10 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     };
                 }
 
-                return fetchWithClientRedirects(
-                    { ...opts, url: clientSideRedirect },
-                    clientSideRedirectCount + 1,
-                    alternateLinkFallbackCount,
-                );
+                return fetchWithClientRedirects({ ...opts, url: clientSideRedirect }, session, {
+                    ...redirects,
+                    clientSide: redirects.clientSide + 1,
+                });
             }
 
             const jsonResponse = isJsonResponse(contentType, rawBody);
@@ -1714,7 +1760,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                                     markdown: true,
                                     removeImages,
                                     includeReplies,
-                                    fetch: extractorFetch,
+                                    fetch: extractorFetch(session),
                                 }),
                         );
                         extractedContent = extracted.content;
@@ -1751,9 +1797,9 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                     }
                 }
 
-                // Only truncate if user explicitly set maxChars; otherwise return full body.
-                const effectiveContent =
-                    opts.maxChars !== undefined ? truncateContent(rawBody, maxChars) : rawBody;
+                const effectiveContent = opts.maxCharsExplicit
+                    ? truncateContent(rawBody, maxChars)
+                    : rawBody;
 
                 const result: FetchResult = {
                     kind: "content",
@@ -1784,12 +1830,12 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                         );
                         if (
                             alternateLinks.length > 0 &&
-                            alternateLinkFallbackCount < MAX_ALTERNATE_LINK_FALLBACKS
+                            redirects.alternateLink < MAX_ALTERNATE_LINK_FALLBACKS
                         ) {
                             return fetchWithClientRedirects(
                                 { ...opts, url: alternateLinks[0] },
-                                clientSideRedirectCount,
-                                alternateLinkFallbackCount + 1,
+                                session,
+                                { ...redirects, alternateLink: redirects.alternateLink + 1 },
                             );
                         }
                     }
@@ -1874,16 +1920,15 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
             const tryAlternateLinkFallback = async () => {
                 if (
                     alternateLinks.length === 0 ||
-                    alternateLinkFallbackCount >= MAX_ALTERNATE_LINK_FALLBACKS
+                    redirects.alternateLink >= MAX_ALTERNATE_LINK_FALLBACKS
                 ) {
                     return null;
                 }
 
-                return fetchWithClientRedirects(
-                    { ...opts, url: alternateLinks[0] },
-                    clientSideRedirectCount,
-                    alternateLinkFallbackCount + 1,
-                );
+                return fetchWithClientRedirects({ ...opts, url: alternateLinks[0] }, session, {
+                    ...redirects,
+                    alternateLink: redirects.alternateLink + 1,
+                });
             };
 
             let extracted: Awaited<ReturnType<typeof dependencies.defuddle>> | undefined;
@@ -1902,7 +1947,7 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
                             markdown: format !== "html",
                             removeImages,
                             includeReplies,
-                            fetch: extractorFetch,
+                            fetch: extractorFetch(session),
                         }),
                 );
             } catch {
@@ -2063,15 +2108,32 @@ export function createDefuddleFetch(dependencies: FetchDependencies = runtimeDep
 
             return result;
         } catch (error) {
-            const fetchError = opts.signal?.aborted
+            return opts.signal?.aborted
                 ? buildAbortedError(opts.url)
                 : buildThrownFetchError(error, errorContext);
-            return fetchError;
         }
     }
 
-    return function defuddleFetch(opts: FetchOptions): Promise<FetchResult | FetchError> {
-        return fetchWithClientRedirects(opts, 0, 0);
+    return async function defuddleFetch(opts: FetchOptions): Promise<FetchResult | FetchError> {
+        const request = resolveFetchOptions(opts);
+        // One session per call: redirect hops, alternate links and extractor requests
+        // share its cookies and connection pool.
+        const session = await dependencies.createSession({
+            browser: request.browser,
+            os: request.os,
+            proxy: request.proxy,
+            timeout: request.timeoutMs,
+        });
+
+        try {
+            return await fetchWithClientRedirects(request, session, {
+                clientSide: 0,
+                serverSide: 0,
+                alternateLink: 0,
+            });
+        } finally {
+            await session.close();
+        }
     };
 }
 
@@ -2082,7 +2144,20 @@ export const defuddleFetch = createDefuddleFetch();
 function buildFetchOptionsFromParams(
     params: WebFetchInput,
     defaults: FetchToolDefaults,
-): FetchOptions {
+): FetchOptions | FetchError {
+    const browser = params.browser ?? defaults.browser;
+    if (!isKnownProfile(browser)) {
+        return invalidOptionError(
+            `Unknown browser profile "${browser}". Omit browser to use ${defaults.browser}.`,
+            params.url,
+        );
+    }
+
+    const os = params.os ?? defaults.os;
+    if (!isKnownSystem(os)) {
+        return invalidOptionError(`Unknown os "${os}". Omit os to use ${defaults.os}.`, params.url);
+    }
+
     const section = params.section?.trim();
     const focus = params.focus?.trim();
     const view: ReadingView | undefined = params.toc
@@ -2095,8 +2170,8 @@ function buildFetchOptionsFromParams(
 
     return {
         url: params.url,
-        browser: params.browser ?? defaults.browser,
-        os: params.os ?? defaults.os,
+        browser,
+        os,
         headers: params.headers,
         maxChars: params.maxChars ?? defaults.maxChars,
         format: params.format ?? DEFAULT_FORMAT,
@@ -2114,6 +2189,10 @@ export async function executeFetchToolCall(
     defaults: FetchToolDefaults,
     signal?: AbortSignal,
 ): Promise<FetchResult | FetchError> {
+    if (signal?.aborted) {
+        return buildAbortedError(params.url);
+    }
+
     const viewError = validateReadingViewRequest(params);
     if (viewError) {
         return {
@@ -2124,5 +2203,11 @@ export async function executeFetchToolCall(
             url: params.url,
         };
     }
-    return defuddleFetch({ ...buildFetchOptionsFromParams(params, defaults), signal });
+
+    const options = buildFetchOptionsFromParams(params, defaults);
+    if ("error" in options) {
+        return options;
+    }
+
+    return defuddleFetch({ ...options, signal });
 }

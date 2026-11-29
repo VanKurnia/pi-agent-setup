@@ -9,9 +9,11 @@
 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FetchToolConfig, FingerprintOs, IncludeRepliesOption } from "./types.ts";
+import { getOperatingSystems, getProfiles, type BrowserProfile, type EmulationOS } from "wreq-js";
+import type { FetchToolConfig, IncludeRepliesOption } from "./types.ts";
 
-const VALID_OS_VALUES = new Set<FingerprintOs>(["windows", "macos", "linux", "android", "ios"]);
+const VALID_PROFILES = new Set<string>(getProfiles());
+const VALID_SYSTEMS = new Set<string>(getOperatingSystems());
 
 export interface ResolvedSmartFetchSettings extends FetchToolConfig {
     verboseByDefault: boolean;
@@ -24,8 +26,10 @@ const isPositiveNumber = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value > 0;
 const isNonEmptyString = (value: unknown): value is string =>
     typeof value === "string" && value.trim() !== "";
-const isFingerprintOs = (value: unknown): value is FingerprintOs =>
-    typeof value === "string" && VALID_OS_VALUES.has(value as FingerprintOs);
+const isEmulationOs = (value: unknown): value is EmulationOS =>
+    typeof value === "string" && VALID_SYSTEMS.has(value);
+const isBrowserProfile = (value: unknown): value is BrowserProfile =>
+    typeof value === "string" && VALID_PROFILES.has(value);
 const isIncludeReplies = (value: unknown): value is IncludeRepliesOption =>
     typeof value === "boolean" || value === "extractors";
 
@@ -70,8 +74,8 @@ export function readSmartFetchSettings(settings: unknown): ResolvedSmartFetchSet
             isPositiveNumber,
         ),
         timeoutMs: readSetting(source, ["smartFetchDefaultTimeoutMs"], isPositiveNumber),
-        browser: readSetting(source, ["smartFetchDefaultBrowser"], isNonEmptyString),
-        os: readSetting(source, ["smartFetchDefaultOs"], isFingerprintOs),
+        browser: readSetting(source, ["smartFetchDefaultBrowser"], isBrowserProfile),
+        os: readSetting(source, ["smartFetchDefaultOs"], isEmulationOs),
         removeImages: readSetting(source, ["smartFetchDefaultRemoveImages"], isBoolean),
         includeReplies: readSetting(source, ["smartFetchDefaultIncludeReplies"], isIncludeReplies),
         tempDir:

@@ -1,8 +1,11 @@
-import { fetch } from "wreq-js";
+import { fetch, type RequestInit as WreqRequestInit } from "wreq-js";
 import { Defuddle } from "defuddle/node";
 import { parseLinkedomHTML } from "./dom.ts";
 import {
+    DEFAULT_ACCEPT_HEADER,
+    DEFAULT_ACCEPT_LANGUAGE_HEADER,
     decodePercentEncoded,
+    type FetchToolDefaults,
     type PageFetchResult,
     type QueryProgress,
     type SearchResultLink,
@@ -35,21 +38,11 @@ async function waitBeforeNextFetch(): Promise<void> {
 async function fetchReadablePage(
     url: string,
     resultsPerQuery: number,
-    signal?: AbortSignal,
+    requestInit: WreqRequestInit,
 ): Promise<PageFetchResult> {
     try {
         await waitBeforeNextFetch();
-        const response = await fetch(url, {
-            browser: "chrome_147",
-            os: "windows",
-            headers: {
-                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-            },
-            redirect: "follow",
-            timeout: 12_000,
-            signal,
-        });
+        const response = await fetch(url, requestInit);
 
         if (response.status === 202) {
             return {
@@ -241,11 +234,23 @@ function renderToolResult(searches: QueryProgress[]): string {
 
 export async function executeWebSearch(
     queries: string[],
+    defaults: FetchToolDefaults,
     configuredResultsPerQuery: number | undefined,
     onProgress?: (progressByQuery: QueryProgress[]) => void,
     signal?: AbortSignal,
 ): Promise<{ text: string; details: WebSearchDetails }> {
     const resultsPerQuery = clampResultsPerQuery(configuredResultsPerQuery);
+    const requestInit: WreqRequestInit = {
+        browser: defaults.browser,
+        os: defaults.os,
+        headers: {
+            Accept: DEFAULT_ACCEPT_HEADER,
+            "Accept-Language": DEFAULT_ACCEPT_LANGUAGE_HEADER,
+        },
+        redirect: "follow",
+        timeout: defaults.timeoutMs,
+        signal,
+    };
 
     const progressByQuery: QueryProgress[] = queries.map((query) => ({
         query,
@@ -263,7 +268,7 @@ export async function executeWebSearch(
         entry.result = await fetchReadablePage(
             buildSearchUrl(entry.query),
             resultsPerQuery,
-            signal,
+            requestInit,
         );
         entry.status = entry.result.ok ? "done" : "error";
         reportProgress();

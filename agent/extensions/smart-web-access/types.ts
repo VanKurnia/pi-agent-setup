@@ -1,16 +1,19 @@
 import type { DefuddleOptions, DefuddleResponse } from "defuddle/node";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { Type, type Static } from "typebox";
+import type { BrowserProfile, EmulationOS, RequestInit as WreqRequestInit } from "wreq-js";
 import type { ReadingView } from "./views.ts";
 
 // =============================================================================
 // Fetch Constants & Defaults
 // =============================================================================
 
-export const DEFAULT_BROWSER = "chrome_145";
+export const DEFAULT_BROWSER = "chrome_145" as const;
 export const DEFAULT_OS = "windows" as const;
 export const DEFAULT_MAX_CHARS = 50_000;
 export const DEFAULT_TIMEOUT_MS = 15_000;
+/** wreq-js treats `timeout: 0` as "no timeout", so the tool never passes less than this. */
+export const MIN_TIMEOUT_MS = 1_000;
 export const DEFAULT_INCLUDE_REPLIES = "extractors" as const;
 export const DEFAULT_ACCEPT_HEADER =
     "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
@@ -26,13 +29,12 @@ export const DEFAULT_ACCEPT_LANGUAGE_HEADER = "en-US,en;q=0.9";
 
 export type OutputFormat = "markdown" | "html" | "text" | "json" | "raw";
 export const DEFAULT_FORMAT = "markdown" as const;
-export type FingerprintOs = "windows" | "macos" | "linux" | "android" | "ios";
 export type IncludeRepliesOption = boolean | "extractors";
 
 export interface FetchOptions {
     url: string;
-    browser?: string;
-    os?: string;
+    browser?: BrowserProfile;
+    os?: EmulationOS;
     headers?: Record<string, string>;
     format?: OutputFormat;
     maxChars?: number;
@@ -90,6 +92,7 @@ export type FetchErrorCode =
     | "no_content"
     | "blocked_page"
     | "too_many_redirects"
+    | "invalid_option"
     | "aborted";
 
 export type FetchErrorPhase =
@@ -120,26 +123,39 @@ export interface FetchResponseLike {
     status: number;
     statusText: string;
     url: string;
+    contentLength: number | null;
     headers: {
         get(name: string): string | null;
     };
     // wreq-js types `body` with node:stream/web, which is not the DOM-lib global.
     body: NodeReadableStream<Uint8Array> | null;
     text(): Promise<string>;
-    arrayBuffer(): Promise<ArrayBuffer>;
-    readable(): NodeJS.ReadableStream;
+}
+
+/** Connection-bound options: a session applies them to every request it makes. */
+export interface FetchSessionOptions {
+    browser: BrowserProfile;
+    os: EmulationOS;
+    proxy?: string;
+    timeout: number;
+}
+
+/** One session per tool call keeps the cookie jar across redirects and extractor requests. */
+export interface FetchSessionLike {
+    fetch(url: string, options: WreqRequestInit): Promise<FetchResponseLike>;
+    close(): Promise<void>;
 }
 
 export interface FetchDependencies {
-    fetch(url: string, options: Record<string, unknown>): Promise<FetchResponseLike>;
+    createSession(options: FetchSessionOptions): Promise<FetchSessionLike>;
     defuddle(document: Document, url: string, options: DefuddleOptions): Promise<DefuddleResponse>;
 }
 
 export interface FetchToolConfig {
     maxChars?: number;
     timeoutMs?: number;
-    browser?: string;
-    os?: string;
+    browser?: BrowserProfile;
+    os?: EmulationOS;
     removeImages?: boolean;
     includeReplies?: IncludeRepliesOption;
     tempDir?: string;
@@ -148,8 +164,8 @@ export interface FetchToolConfig {
 export interface FetchToolDefaults {
     maxChars: number;
     timeoutMs: number;
-    browser: string;
-    os: string;
+    browser: BrowserProfile;
+    os: EmulationOS;
     removeImages: boolean;
     includeReplies: IncludeRepliesOption;
     tempDir?: string;
@@ -275,7 +291,7 @@ export function createBaseFetchToolParameterProperties(defaults: FetchToolDefaul
         ),
         timeoutMs: Type.Optional(
             Type.Number({
-                description: `Request timeout in milliseconds. Default: ${defaults.timeoutMs}`,
+                description: `Request timeout in milliseconds. Default: ${defaults.timeoutMs}. Values below ${MIN_TIMEOUT_MS} are raised to ${MIN_TIMEOUT_MS}.`,
             }),
         ),
         format: Type.Optional(

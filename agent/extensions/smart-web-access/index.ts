@@ -67,6 +67,7 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
             const settings = readSmartFetchSettings(pi.getSettings());
             const result = await executeWebSearch(
                 params.searches,
+                resolveFetchToolDefaults(settings),
                 settings.resultsPerQuery,
                 (progressByQuery) => {
                     onUpdate?.({ content: [], details: { progressByQuery } });

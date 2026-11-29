@@ -177,22 +177,22 @@ const fakeResponse = (contentType, body) => ({
     status: 200,
     statusText: "OK",
     url: "https://example.test/doc",
+    contentLength: null,
     headers: {
         get: (name) => (name.toLowerCase() === "content-type" ? contentType : null),
     },
     body: null,
     text: async () => body,
-    arrayBuffer: async () => new TextEncoder().encode(body).buffer,
-    readable() {
-        throw new Error("unused");
-    },
 });
 
 const DOCUMENT_HTML = "<html><body><article><h1>T</h1><p>x</p></article></body></html>";
 
 const createImpl = (contentType = "text/html; charset=utf-8", body = DOCUMENT_HTML) =>
     fetchMod.createDefuddleFetch({
-        fetch: async () => fakeResponse(contentType, body),
+        createSession: async () => ({
+            fetch: async () => fakeResponse(contentType, body),
+            close: async () => {},
+        }),
         defuddle: async () => ({ content: FIXTURE, wordCount: 40, title: "T", site: "example" }),
     });
 

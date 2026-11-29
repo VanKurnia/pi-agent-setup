@@ -10,10 +10,19 @@ const { executeFetchToolCall, buildFetchErrorResponseText } = fetchMod;
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 
+const fetchDefaults = {
+    browser: "chrome_145",
+    os: "windows",
+    timeoutMs: 15_000,
+    maxChars: 50_000,
+    removeImages: false,
+    includeReplies: "extractors",
+};
+
 test("an already-aborted signal is reported as cancelled, not as a timeout", async () => {
     const result = await executeFetchToolCall(
         { url: "https://example.com" },
-        {},
+        fetchDefaults,
         AbortSignal.abort(),
     );
 
