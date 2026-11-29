@@ -1,11 +1,7 @@
 import { execFile } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
 import { promisify, stripVTControlCharacters } from "node:util";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
-    resolveOsIcon,
-    renderStyleForSource,
     componentColor,
     editorShellColor,
     OPENCODE_FORMAT_VARIABLES,
@@ -17,17 +13,14 @@ import {
     renderStyleForSourceOrFallback,
     safeThemeFg,
     type CompactFooterMaxLines,
-    type ColorSource,
-    type ColorSpec,
     type ContextStyle,
     type ContextThresholds,
     type GitBranchMaxLength,
     type PathDisplayMode,
-    type IconMode,
     type ZentuiConfig,
     type HostTemplateValues,
 } from "./config.ts";
-import { homedir, hostname, userInfo } from "node:os";
+import { homedir } from "node:os";
 import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { stripAnsi } from "../shared/strip-ansi.ts";
 
@@ -38,37 +31,6 @@ const GIT_COMMAND_TIMEOUT_MS = 2_000;
 // Background probes must not take .git/index.lock: a probe killed mid-refresh leaves a stale lock that blocks commits.
 const GIT_PROBE_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
 
-export type GitOperationState =
-    | "REBASING"
-    | "MERGING"
-    | "CHERRY-PICKING"
-    | "REVERTING"
-    | "BISECTING";
-
-/**
- * Starship `git_commit`-style info derived from the existing porcelain probe.
- *
- * `oid` is the full `branch.oid` from `git status --porcelain=2 --branch`
- * (free — no extra git call). `detached` mirrors `branch.head === "(detached)"`.
- * `tag` is populated only when the caller opts into the exact-tag probe
- * (`readGitStatus({ readExactTag: true })`); `null` means no exact-match tag
- * or the probe was skipped.
- */
-export type GitCommitInfo = {
-    oid: string | null;
-    detached: boolean;
-    tag: string | null;
-};
-
-/**
- * Starship `git_metrics`-style aggregate line-change counts.
- * See https://starship.rs/config/#git-metrics
- */
-export type GitMetricsInfo = {
-    added: number;
-    deleted: number;
-};
-
 export type GitStatusSummary = {
     branch?: string;
     dirty: boolean;
@@ -76,33 +38,17 @@ export type GitStatusSummary = {
     behind: number;
     conflicted: number;
     untracked: number;
-    stashed: number;
     modified: number;
     staged: number;
     renamed: number;
     deleted: number;
     typechanged: number;
-    gitState?: GitOperationState;
-    gitStateLabel?: string;
-    commit?: GitCommitInfo;
-    metrics?: GitMetricsInfo | null;
 };
 
 export type GitReadResult =
     | { kind: "ok"; status: GitStatusSummary }
     | { kind: "not_a_repo" }
     | { kind: "error" };
-
-export type GitStatePaths = {
-    rebaseMerge?: string;
-    rebaseApply?: string;
-    mergeHead?: string;
-    cherryPickHead?: string;
-    revertHead?: string;
-    bisectLog?: string;
-    rebaseMsgnum?: string;
-    rebaseEnd?: string;
-};
 
 export function emptyGitStatus(): GitStatusSummary {
     return {
@@ -112,43 +58,22 @@ export function emptyGitStatus(): GitStatusSummary {
         behind: 0,
         conflicted: 0,
         untracked: 0,
-        stashed: 0,
         modified: 0,
         staged: 0,
         renamed: 0,
         deleted: 0,
         typechanged: 0,
-        gitState: undefined,
-        gitStateLabel: undefined,
-        commit: undefined,
-        metrics: undefined,
     };
 }
 
-export function parseGitStatusPorcelain(stdoutText: string, stashCount: number): GitStatusSummary {
+export function parseGitStatusPorcelain(stdoutText: string): GitStatusSummary {
     const status = emptyGitStatus();
-    status.stashed = stashCount;
-
-    let oid: string | null = null;
-    let sawBranchHead = false;
-    let detached = false;
 
     for (const line of stdoutText.split(/\r?\n/)) {
         if (!line) continue;
-        if (line.startsWith("# branch.oid ")) {
-            const value = line.slice("# branch.oid ".length).trim();
-            if (value && value !== "(initial)") oid = value;
-            continue;
-        }
         if (line.startsWith("# branch.head ")) {
-            sawBranchHead = true;
             const branch = line.slice("# branch.head ".length).trim();
-            if (branch === "(detached)") {
-                detached = true;
-                status.branch = undefined;
-            } else if (branch) {
-                status.branch = branch;
-            }
+            if (branch !== "(detached)") status.branch = branch || undefined;
             continue;
         }
         if (line.startsWith("# branch.ab ")) {
@@ -187,132 +112,15 @@ export function parseGitStatusPorcelain(stdoutText: string, stashCount: number):
         else if (y === "T") status.typechanged += 1;
     }
 
-    // Only populate commit info when we actually saw branch headers (inside
-    // a repo with commits). An unborn branch has no oid.
-    if (sawBranchHead) {
-        status.commit = { oid, detached, tag: null };
-    }
-
     return status;
 }
 
-/**
- * Parse `git diff --numstat` output into aggregate added/deleted counts.
- *
- * Each line is `added\tdeleted\tpath` (or `added\tdeleted\told\tnew` for
- * renames). Binary rows carry `-` in both numeric columns and are skipped.
- * Malformed/unparseable lines are ignored rather than aborting the sum.
- *
- * See https://git-scm.com/docs/git-diff#Documentation/git-diff.txt---numstat
- */
-export function parseGitNumstat(stdoutText: string): GitMetricsInfo {
-    let added = 0;
-    let deleted = 0;
-    for (const line of stdoutText.split(/\r?\n/)) {
-        if (!line) continue;
-        const parts = line.split("\t");
-        // `added\tdeleted\tpath...` — need at least 3 tab-delimited fields.
-        if (parts.length < 3) continue;
-        const a = parts[0];
-        const d = parts[1];
-        // Binary files report `-` for both; skip.
-        if (a === "-" || d === "-") continue;
-        const na = Number(a);
-        const nd = Number(d);
-        if (!Number.isFinite(na) || !Number.isFinite(nd)) continue;
-        if (na < 0 || nd < 0) continue;
-        added += na;
-        deleted += nd;
-    }
-    return { added, deleted };
-}
-
-function readOptionalText(path: string | undefined): string | undefined {
-    if (!path || !existsSync(path)) return undefined;
-    try {
-        return readFileSync(path, "utf8").trim();
-    } catch {
-        return undefined;
-    }
-}
-
-/**
- * Pure git operation-state detector. Paths that exist (truthy strings that
- * callers verified with `existsSync`) select the active state in Starship order.
- */
-export function detectGitState(paths: GitStatePaths): {
-    gitState?: GitOperationState;
-    gitStateLabel?: string;
-} {
-    if (paths.rebaseMerge || paths.rebaseApply) {
-        const msgnum = readOptionalText(paths.rebaseMsgnum);
-        const end = readOptionalText(paths.rebaseEnd);
-        if (msgnum && end) {
-            return { gitState: "REBASING", gitStateLabel: `REBASING ${msgnum}/${end}` };
-        }
-        return { gitState: "REBASING", gitStateLabel: "REBASING" };
-    }
-    if (paths.mergeHead) return { gitState: "MERGING", gitStateLabel: "MERGING" };
-    if (paths.cherryPickHead) {
-        return { gitState: "CHERRY-PICKING", gitStateLabel: "CHERRY-PICKING" };
-    }
-    if (paths.revertHead) return { gitState: "REVERTING", gitStateLabel: "REVERTING" };
-    if (paths.bisectLog) return { gitState: "BISECTING", gitStateLabel: "BISECTING" };
-    return {};
-}
-
-const GIT_OPERATION_PATHS = [
-    "rebase-merge",
-    "rebase-apply",
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "BISECT_LOG",
-] as const;
-
-async function readGitOperationState(cwd: string): Promise<{
-    gitState?: GitOperationState;
-    gitStateLabel?: string;
-}> {
-    let paths: string[];
-    try {
-        const { stdout } = await execFileAsync(
-            "git",
-            [
-                "rev-parse",
-                "--path-format=absolute",
-                ...GIT_OPERATION_PATHS.flatMap((path) => ["--git-path", path]),
-            ],
-            { cwd, timeout: GIT_COMMAND_TIMEOUT_MS },
-        );
-        // rev-parse is line-delimited, not NUL-delimited. Reject ambiguous paths
-        // (including embedded newlines) rather than assigning another operation's path.
-        paths = String(stdout)
-            .replace(/\r?\n$/, "")
-            .split(/\r?\n/);
-        if (
-            paths.length !== GIT_OPERATION_PATHS.length ||
-            paths.some((path) => !isAbsolute(path) || /[\r\n\0]/.test(path))
-        )
-            return {};
-    } catch {
-        return {};
-    }
-    const [rebaseMerge, rebaseApply, mergeHead, cherryPickHead, revertHead, bisectLog] = paths;
-
-    const existing = (path: string | undefined) => (path && existsSync(path) ? path : undefined);
-    const rebaseDir = existing(rebaseMerge) ?? existing(rebaseApply);
-
-    return detectGitState({
-        rebaseMerge: existing(rebaseMerge),
-        rebaseApply: existing(rebaseApply),
-        mergeHead: existing(mergeHead),
-        cherryPickHead: existing(cherryPickHead),
-        revertHead: existing(revertHead),
-        bisectLog: existing(bisectLog),
-        rebaseMsgnum: rebaseDir ? join(rebaseDir, "msgnum") : undefined,
-        rebaseEnd: rebaseDir ? join(rebaseDir, "end") : undefined,
-    });
+export function formatGitBranchText(
+    branch: string,
+    maxLength: GitBranchMaxLength = "full",
+): string {
+    if (maxLength === "full" || visibleWidth(branch) <= maxLength) return branch;
+    return stripAnsi(truncateToWidth(branch, maxLength, "…"));
 }
 
 function isNotARepoError(error: unknown): boolean {
@@ -323,110 +131,15 @@ function isNotARepoError(error: unknown): boolean {
     return /not a git repository|outside repository|not a git repo/i.test(message);
 }
 
-/**
- * Options for the optional probes that piggyback on the existing git refresh.
- * Tag/metrics default to false; stash/operation state retain the full-status
- * default for standalone callers. UI consumers may omit probes they do not display.
- */
-export type ReadGitStatusOptions = {
-    /** Read stash counts (default true). */
-    readStash?: boolean;
-    /** Resolve and inspect operation paths (default true). */
-    readOperationState?: boolean;
-    /** Run `git describe --tags --exact-match HEAD` for the git_commit segment. */
-    readExactTag?: boolean;
-    /**
-     * Run `git diff HEAD --numstat` for the git_metrics segment. Uses the
-     * Starship-like “total dirty” view (staged + unstaged combined).
-     */
-    readMetrics?: boolean;
-    /** Add `--ignore-submodules=all` to the metrics diff when requested. */
-    ignoreSubmodules?: boolean;
-};
-
-export async function readGitStatus(
-    cwd: string,
-    options: ReadGitStatusOptions = {},
-): Promise<GitReadResult> {
-    const readExactTag = options.readExactTag === true;
-    const readMetrics = options.readMetrics === true;
+export async function readGitStatus(cwd: string): Promise<GitReadResult> {
     try {
-        // diff's index refresh does not always honor GIT_OPTIONAL_LOCKS.
-        const numstatArgs = ["-c", "diff.autoRefreshIndex=false", "diff", "HEAD", "--numstat"];
-        if (options.ignoreSubmodules) numstatArgs.push("--ignore-submodules=all");
-        const [{ stdout: statusStdout }, stashResult, tagResult, metricsResult] = await Promise.all(
-            [
-                execFileAsync("git", ["status", "--porcelain=2", "--branch"], {
-                    cwd,
-                    timeout: GIT_COMMAND_TIMEOUT_MS,
-                    env: GIT_PROBE_ENV,
-                }),
-                options.readStash !== false
-                    ? execFileAsync("git", ["stash", "list"], {
-                          cwd,
-                          timeout: GIT_COMMAND_TIMEOUT_MS,
-                      }).catch(() => ({ stdout: "" }))
-                    : Promise.resolve({ stdout: "" }),
-                readExactTag
-                    ? execFileAsync("git", ["describe", "--tags", "--exact-match", "HEAD"], {
-                          cwd,
-                          timeout: GIT_COMMAND_TIMEOUT_MS,
-                      }).then(
-                          (r) => ({
-                              stdout: typeof r.stdout === "string" ? r.stdout : String(r.stdout),
-                          }),
-                          () => ({ stdout: "" }),
-                      )
-                    : Promise.resolve({ stdout: "" }),
-                readMetrics
-                    ? execFileAsync("git", numstatArgs, {
-                          cwd,
-                          timeout: GIT_COMMAND_TIMEOUT_MS,
-                          env: GIT_PROBE_ENV,
-                      }).then(
-                          (r) => ({
-                              stdout: typeof r.stdout === "string" ? r.stdout : String(r.stdout),
-                          }),
-                          () => ({ stdout: "", failed: true as const }),
-                      )
-                    : Promise.resolve({ stdout: "", failed: true as const }),
-            ],
+        const { stdout: statusStdout } = await execFileAsync(
+            "git",
+            ["status", "--porcelain=2", "--branch"],
+            { cwd, timeout: GIT_COMMAND_TIMEOUT_MS, env: GIT_PROBE_ENV },
         );
         const stdoutText = typeof statusStdout === "string" ? statusStdout : String(statusStdout);
-        const stashStdout =
-            typeof stashResult.stdout === "string"
-                ? stashResult.stdout
-                : String(stashResult.stdout);
-        const stashCount = stashStdout
-            .split(/\r?\n/)
-            .filter((line) => line.trim().length > 0).length;
-        const status = parseGitStatusPorcelain(stdoutText, stashCount);
-        if (status.commit) {
-            const tagStdout =
-                typeof tagResult.stdout === "string" ? tagResult.stdout : String(tagResult.stdout);
-            const tag = tagStdout.trim();
-            status.commit = { ...status.commit, tag: tag || null };
-        }
-        if (readMetrics) {
-            if ("failed" in metricsResult && metricsResult.failed) {
-                status.metrics = null;
-            } else {
-                const metricsStdout =
-                    typeof metricsResult.stdout === "string"
-                        ? metricsResult.stdout
-                        : String(metricsResult.stdout);
-                status.metrics = parseGitNumstat(metricsStdout);
-            }
-        }
-        const operation =
-            options.readOperationState !== false ? await readGitOperationState(cwd) : {};
-        return {
-            kind: "ok",
-            status: {
-                ...status,
-                ...operation,
-            },
-        };
+        return { kind: "ok", status: parseGitStatusPorcelain(stdoutText) };
     } catch (error) {
         if (isNotARepoError(error)) return { kind: "not_a_repo" };
 
@@ -679,61 +392,6 @@ function parseTokenSlice(
     return { tokens, nextIndex: end };
 }
 
-/**
- * Render tokens into `{ left, middle, right }` based on `$fill` markers.
- *
- * - No fill: everything → `left`; `middle` and `right` are `""`.
- * - One fill: tokens before → `left`, tokens after → `right`; `middle` is `""`.
- * - Two fills: before the first → `left`, between the two → `middle`
- *   (centered by the caller via the existing middle-zone logic), after the
- *   second → `right`.
- * - Additional fills beyond the first two are ignored.
- * - `$fill` inside a group is ignored (renders empty).
- *
- * Text tokens contribute their `value` verbatim (unstyled/plain); var tokens
- * contribute `renderVariable(name)` (already styled by caller). No automatic
- * spaces are inserted except the styled separator between `$join_sep` fields.
- */
-export function renderFormatSplit(
-    tokens: readonly ReadonlyFormatToken[],
-    renderVariable: (name: string) => string,
-): { left: string; middle: string; right: string } {
-    const fillIndices = findTopLevelFillIndices(tokens);
-
-    if (fillIndices.length === 0) {
-        return {
-            left: renderTokenSlice(tokens, 0, tokens.length, renderVariable),
-            middle: "",
-            right: "",
-        };
-    }
-
-    const first = fillIndices[0];
-    const second = fillIndices[1];
-
-    if (first === undefined) {
-        return {
-            left: renderTokenSlice(tokens, 0, tokens.length, renderVariable),
-            middle: "",
-            right: "",
-        };
-    }
-
-    if (second === undefined) {
-        return {
-            left: renderTokenSlice(tokens, 0, first, renderVariable),
-            middle: "",
-            right: renderTokenSlice(tokens, first + 1, tokens.length, renderVariable),
-        };
-    }
-
-    return {
-        left: renderTokenSlice(tokens, 0, first, renderVariable),
-        middle: renderTokenSlice(tokens, first + 1, second, renderVariable),
-        right: renderTokenSlice(tokens, second + 1, tokens.length, renderVariable),
-    };
-}
-
 /** Compact uses only the first top-level fill; later fills remain nonstructural. */
 export function compileCompactFormatSplit(tokens: FormatToken[]): {
     left: CompactFormatChunk[];
@@ -829,17 +487,6 @@ export function collectFooterFormatReferences(
     return references;
 }
 
-function findTopLevelFillIndices(tokens: readonly ReadonlyFormatToken[]): number[] {
-    const fillIndices: number[] = [];
-    for (let index = 0; index < tokens.length; index++) {
-        if (tokens[index]?.kind === "fill") fillIndices.push(index);
-    }
-    return fillIndices;
-}
-
-/** Join sibling fields only when a marker occurs; legacy output stays verbatim.
- * VT controls are ignored for detection, never removed from retained output.
- */
 export function renderJoinedTokenFields(
     tokens: readonly ReadonlyFormatToken[],
     renderField: (field: readonly ReadonlyFormatToken[]) => string,
@@ -993,49 +640,6 @@ export type FooterZones = {
     middle: string;
     right: string;
 };
-
-export function fullFooterFitsAligned(zones: FooterZones, innerWidth: number): boolean {
-    const leftWidth = visibleWidth(zones.left);
-    const middleWidth = visibleWidth(zones.middle);
-    const rightWidth = visibleWidth(zones.right);
-    if (middleWidth === 0) {
-        return leftWidth + rightWidth + (leftWidth > 0 && rightWidth > 0 ? 1 : 0) <= innerWidth;
-    }
-
-    const gapWidth = innerWidth - leftWidth - rightWidth;
-    if (gapWidth < middleWidth) return false;
-    const leftPadding = Math.floor((gapWidth - middleWidth) / 2);
-    const rightPadding = gapWidth - middleWidth - leftPadding;
-    return (leftWidth === 0 || leftPadding >= 1) && (rightWidth === 0 || rightPadding >= 1);
-}
-
-function joinZones(parts: string[]): string {
-    return parts.filter(Boolean).join(" ");
-}
-
-function validRows(rows: string[], innerWidth: number): string[] | undefined {
-    const nonEmpty = rows.filter(Boolean);
-    if (nonEmpty.length === 0 || nonEmpty.length > 2) return undefined;
-    return nonEmpty.every((row) => visibleWidth(row) <= innerWidth) ? nonEmpty : undefined;
-}
-
-/** Prefer project identity alone, with middle/right status on the second row. */
-export function reflowFullFooter(
-    zones: FooterZones,
-    innerWidth: number,
-    alignRight = false,
-): string[] | undefined {
-    const align = (row: string) =>
-        alignRight && zones.right && visibleWidth(row) <= innerWidth
-            ? " ".repeat(innerWidth - visibleWidth(row)) + row
-            : row;
-    const preferred = validRows(
-        [zones.left, align(joinZones([zones.middle, zones.right]))],
-        innerWidth,
-    );
-    if (preferred) return preferred;
-    return validRows([joinZones([zones.left, zones.middle]), align(zones.right)], innerWidth);
-}
 
 export function compactChunkBudget(innerWidth: number): number {
     return Math.max(8, Math.floor((innerWidth - 1) / 2));
@@ -1193,59 +797,6 @@ export function bashModeLabel(text: string): "" | "shell" | "no-context" {
     return trimmed.startsWith("!!") ? "no-context" : trimmed.startsWith("!") ? "shell" : "";
 }
 
-/**
- * Starship `git_commit` style — render a short hash, optionally with an
- * exact-match tag. See https://starship.rs/config/#git-commit
- *
- * Visibility is decided by the caller; this helper only formats the data.
- * `hashLength` is clamped to [4, 40] upstream.
- */
-export function formatGitCommitSegment(
-    theme: Pick<Theme, "fg">,
-    commit: GitCommitInfo | undefined,
-    config: { hashLength: number; onlyDetached: boolean; showTag: boolean },
-    colorSource: ColorSource,
-    style: ColorSpec,
-): string {
-    if (!commit?.oid) return "";
-    // Starship's only_detached hides the whole module when attached.
-    if (config.onlyDetached && !commit.detached) return "";
-    const hash = commit.oid.slice(0, config.hashLength);
-    const tag = config.showTag && commit.tag ? commit.tag : "";
-    if (!hash && !tag) return "";
-    const label = [hash, tag].filter(Boolean).join(" ");
-    return renderStyleForSource(theme, colorSource, style, label);
-}
-
-/**
- * Starship `git_metrics` style — render `+added −deleted` line counts.
- * See https://starship.rs/config/#git-metrics
- *
- * When `onlyNonzero` is true, each zero component is omitted independently
- * and the whole segment hides at 0/0.
- */
-export function formatGitMetricsSegment(
-    theme: Pick<Theme, "fg">,
-    metrics: GitMetricsInfo | null | undefined,
-    config: { onlyNonzero: boolean },
-    colorSource: ColorSource,
-    addedStyle: ColorSpec,
-    deletedStyle: ColorSpec,
-): string {
-    if (!metrics) return "";
-    const showAdded = !config.onlyNonzero || metrics.added > 0;
-    const showDeleted = !config.onlyNonzero || metrics.deleted > 0;
-    if (!showAdded && !showDeleted) return "";
-    const parts: string[] = [];
-    if (showAdded) {
-        parts.push(renderStyleForSource(theme, colorSource, addedStyle, `+${metrics.added}`));
-    }
-    if (showDeleted) {
-        parts.push(renderStyleForSource(theme, colorSource, deletedStyle, `−${metrics.deleted}`));
-    }
-    return parts.join(" ");
-}
-
 export type UsageTotals = {
     input: number;
     output: number;
@@ -1282,16 +833,7 @@ type SelectedUsage = {
     isAssistant: boolean;
 };
 
-type UsageCacheEntry = {
-    key: string;
-    totals: UsageTotals;
-};
-
 const MAX_USAGE_TOTAL = Number.MAX_VALUE;
-
-let usageTotalsCache: UsageCacheEntry | undefined;
-
-let usageTotalsAggregationPassCount = 0;
 
 export function formatCount(value: number): string {
     if (value < 1000) return value.toString();
@@ -1373,30 +915,7 @@ function normalizedUsage(usage: SessionUsage | undefined) {
     };
 }
 
-function entryIdentity(entry: SessionEntry): string {
-    const selected = usageForEntry(entry);
-    if (!selected) return "unsupported";
-    const usage = normalizedUsage(selected.usage);
-    return JSON.stringify([
-        entry.id ?? null,
-        entry.timestamp ?? null,
-        entry.type ?? null,
-        entry.message?.role ?? null,
-        selected.location,
-        usage.input,
-        usage.output,
-        usage.cacheRead,
-        usage.cacheWrite,
-        usage.cost,
-    ]);
-}
-
-function buildUsageFingerprint(entries: readonly SessionEntry[]): string {
-    return entries.map(entryIdentity).join("\0");
-}
-
 function computeUsageTotals(entries: readonly SessionEntry[]): UsageTotals {
-    usageTotalsAggregationPassCount += 1;
     let input = 0;
     let output = 0;
     let cacheRead = 0;
@@ -1426,23 +945,6 @@ function computeUsageTotals(entries: readonly SessionEntry[]): UsageTotals {
     return Object.freeze({ input, output, cacheRead, cacheWrite, latestCacheHitRate, cost });
 }
 
-export function getUsageTotals(ctx: ExtensionContext): UsageTotals {
-    const sessionManager = ctx.sessionManager as {
-        getEntries?: () => readonly SessionEntry[];
-        getBranch: () => readonly SessionEntry[];
-    };
-    const entries =
-        typeof sessionManager.getEntries === "function"
-            ? sessionManager.getEntries()
-            : sessionManager.getBranch();
-    const key = buildUsageFingerprint(entries);
-    if (usageTotalsCache?.key === key) return usageTotalsCache.totals;
-
-    const totals = computeUsageTotals(entries);
-    usageTotalsCache = { key, totals };
-    return totals;
-}
-
 const EMPTY_USAGE_TOTALS: UsageTotals = Object.freeze({
     input: 0,
     output: 0,
@@ -1452,10 +954,9 @@ const EMPTY_USAGE_TOTALS: UsageTotals = Object.freeze({
 });
 
 /**
- * Production-only snapshot for Pi's append-only session contract. The owner must invalidate
- * at message/agent completion, settlement, tree/compaction and session boundaries. Leaf IDs
- * supplement those events; they are NOT a full-history revision. Silent same-leaf in-place
- * edits outside those boundaries require the generic mutation-safe getUsageTotals instead.
+ * Usage totals for the current leaf, cached until the owner invalidates it.
+ * Invalidate on every boundary that can change history: session start/shutdown,
+ * message end, agent end, compaction and tree navigation.
  */
 export class EventUsageTotalsController {
     private snapshot?: {
@@ -1475,48 +976,19 @@ export class EventUsageTotalsController {
             return EMPTY_USAGE_TOTALS;
         }
         const manager = ctx.sessionManager;
-        let identity: { sessionId: string; leafId: string | null } | undefined;
-        try {
-            if (
-                typeof manager.getEntries === "function" &&
-                typeof manager.getSessionId === "function" &&
-                typeof manager.getLeafId === "function"
-            ) {
-                const sessionId = manager.getSessionId();
-                const leafId = manager.getLeafId();
-                if (
-                    typeof sessionId === "string" &&
-                    sessionId.length > 0 &&
-                    (leafId === null || (typeof leafId === "string" && leafId.length > 0))
-                )
-                    identity = { sessionId, leafId };
-            }
-        } catch {
-            // Older or unsupported hosts retain the generic mutation-safe path.
-        }
-        if (!identity) {
-            this.invalidate();
-            return getUsageTotals(ctx);
-        }
+        const sessionId = manager.getSessionId();
+        const leafId = manager.getLeafId();
         if (
             this.snapshot?.manager === manager &&
-            this.snapshot.sessionId === identity.sessionId &&
-            this.snapshot.leafId === identity.leafId
+            this.snapshot.sessionId === sessionId &&
+            this.snapshot.leafId === leafId
         )
             return this.snapshot.totals;
         this.invalidate();
         const totals = computeUsageTotals(manager.getEntries() as readonly SessionEntry[]);
-        this.snapshot = { manager, ...identity, totals };
+        this.snapshot = { manager, sessionId, leafId, totals };
         return totals;
     }
-}
-
-export function buildCacheReadLabel(cacheRead: number): string {
-    return cacheRead > 0 ? `R${formatCount(cacheRead)}` : "";
-}
-
-export function buildCacheWriteLabel(cacheWrite: number): string {
-    return cacheWrite > 0 ? `W${formatCount(cacheWrite)}` : "";
 }
 
 export function buildSessionTokenLabel(totals: Pick<UsageTotals, "input" | "output">): string {
@@ -1537,10 +1009,6 @@ export function buildTokenLabel(totals: UsageTotals, cacheHitIcon = "󰆼"): str
 
     const cacheHitRate = formatCacheHitRate(totals.latestCacheHitRate);
     return `${tokenLabel} ${cacheHitIcon ? `${cacheHitIcon} ` : ""}${cacheHitRate}`;
-}
-
-export function buildCostLabel(totals: UsageTotals): string {
-    return `$${totals.cost.toFixed(3)}`;
 }
 
 export function buildSessionDurationLabel(startEpoch: number): string {
@@ -1639,11 +1107,7 @@ export function resolveContextUsage(
     };
 }
 
-export function buildContextLabel(ctx: ExtensionContext): string {
-    const { percent, contextWindow } = resolveContextUsage(ctx);
-    return formatContextPercentLabel(percent, contextWindow);
-}
-
+/** Display the cwd's final component, or the full path when requested. */
 export type FormatCwdOptions = {
     mode?: PathDisplayMode;
     /** Final path components to keep in full/repository mode. 0 = unlimited. */
@@ -1707,23 +1171,6 @@ export function formatCwdLabel(cwd: string, cwdIcon: string, options?: FormatCwd
     let pathText: string;
     if (mode === "full") {
         pathText = fullPath();
-    } else if (mode === "repository") {
-        const root = options?.repositoryRoot
-            ? normalizeDisplayPath(options.repositoryRoot)
-            : undefined;
-        if (!root) {
-            pathText = fullPath(0);
-        } else {
-            const rootPrefix = root === "/" ? "/" : `${root}/`;
-            if (normalized !== root && !normalized.startsWith(rootPrefix)) {
-                // Unsafe roots fail open to the existing unlimited full path.
-                pathText = fullPath(0);
-            } else {
-                const relative = normalized === root ? "." : normalized.slice(rootPrefix.length);
-                pathText =
-                    relative === "." ? relative : applyPathDepth(relative, options?.depth ?? 0);
-            }
-        }
     } else if (normalized === "/") {
         pathText = "/";
     } else {
@@ -1731,43 +1178,6 @@ export function formatCwdLabel(cwd: string, cwdIcon: string, options?: FormatCwd
         pathText = parts[parts.length - 1] ?? cwd;
     }
     return cwdIcon ? `${cwdIcon} ${pathText}` : pathText;
-}
-
-export function formatGitBranchText(
-    branch: string,
-    maxLength: GitBranchMaxLength = "full",
-): string {
-    if (maxLength === "full" || visibleWidth(branch) <= maxLength) return branch;
-    return stripAnsi(truncateToWidth(branch, maxLength, "…"));
-}
-
-export function formatUsernameHostLabel(icon: string): string {
-    try {
-        const user = userInfo().username;
-        const host = hostname();
-        if (!user || !host) return "";
-        const label = `${user}@${host}`;
-        return icon ? `${icon} ${label}` : label;
-    } catch {
-        return "";
-    }
-}
-
-export function formatTimeLabel(icon: string): string {
-    const now = new Date();
-    const hours = String(now.getHours()).padStart(2, "0");
-    const minutes = String(now.getMinutes()).padStart(2, "0");
-    const label = `${hours}:${minutes}`;
-    return icon ? `${icon} ${label}` : label;
-}
-
-export function formatOsLabel(
-    configuredIcon: string,
-    mode: IconMode = "auto",
-    platform: string = process.platform,
-    osOverridden = false,
-): string {
-    return resolveOsIcon(configuredIcon, mode, platform, process.env, osOverridden);
 }
 
 export type EditorMetadataValues = {
@@ -2211,26 +1621,13 @@ export function normalizeRailGlyph(value: string | undefined): string | undefine
     return visibleWidth(glyph) === 1 ? glyph : undefined;
 }
 
-function asciiIconMode(config: ZentuiConfig): boolean {
-    return config.icons.effectiveMode === "ascii";
-}
-
-/**
- * The canonical owner glyph.
- *
- * `asciiRail` is the ASCII-icon-mode override of the same rail, so a
- * hand-written `rail` keeps working while the effective icon mode is `ascii`.
- * This mirrors `icons.rail`, where an explicit override wins in every mode and
- * only the built-in defaults are mode-specific.
- */
+/** The canonical owner glyph. */
 function canonicalEditorRail(config: ZentuiConfig): string | undefined {
-    const editor = config.components.editor;
-    return asciiIconMode(config) ? (editor.asciiRail ?? editor.rail) : editor.rail;
+    return config.components.editor.rail;
 }
 
 function canonicalUserMessageRail(config: ZentuiConfig): string | undefined {
-    const messages = config.components.userMessages;
-    return asciiIconMode(config) ? (messages.asciiRail ?? messages.rail) : messages.rail;
+    return config.components.userMessages.rail;
 }
 
 /**

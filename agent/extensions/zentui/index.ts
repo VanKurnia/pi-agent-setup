@@ -5,13 +5,7 @@ import type {
     Theme,
 } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
-import {
-    defaultConfig,
-    ensureConfigExists,
-    FOOTER_FORMAT_ALIASES,
-    loadConfig,
-    type PolishedTuiConfig,
-} from "./config.ts";
+import { config, FOOTER_FORMAT_ALIASES, type PolishedTuiConfig } from "./config.ts";
 import { type EditorTransferFailureReason, replaceEditorComponentWithExpandedText } from "./ui.ts";
 import { installFooter } from "./footer.ts";
 import { compiledFooterFormat } from "./format.ts";
@@ -31,18 +25,15 @@ import {
     startProjectRefreshInterval,
 } from "./footer.ts";
 import { applyProjectRefreshToState, projectStateSnapshot } from "./footer.ts";
-import { RepositoryRootController, type RepositoryRootRequest } from "./footer.ts";
 import { installSelectorBorderStyle, removeSelectorBorderStyle } from "./ui.ts";
 import { SessionLifecycle } from "./footer.ts";
 import {
     createInitialState,
     type FooterState,
     modelLabelFor,
-    syncModelState,
     syncState,
     syncUsageState,
 } from "./footer.ts";
-import { FooterTelemetryController } from "./footer.ts";
 import { editorWantsContext, PolishedEditor, WrappedPolishedEditor } from "./ui.ts";
 import { installUserMessageStyle, removeUserMessageStyle } from "./ui.ts";
 
@@ -61,13 +52,6 @@ type ZentuiEditorFactory = EditorFactory & {
 
 type EditorChangeResult = { ok: true } | { ok: false; reason: string };
 type EditorInstallMode = "none" | "standalone" | "wrapper";
-
-type ZentuiHost = {
-    wrapEditor?: boolean;
-    skinOnly?: boolean;
-    liveModel?: boolean;
-    getFastMode?: (ctx: ExtensionContext) => string | undefined;
-};
 
 function editorTransferFailureMessage(reason: EditorTransferFailureReason): string {
     switch (reason) {
@@ -94,56 +78,26 @@ function getZentuiEditorBaseFactory(factory: EditorFactory | undefined): EditorF
     return (factory as ZentuiEditorFactory | undefined)?.[ZENTUI_EDITOR_BASE_FACTORY];
 }
 
-/** Names the configured footer can actually render, wide and responsive formats included. */
+/** Names the compact footer format can render. */
 function activeFooterReferences(config: PolishedTuiConfig): Set<string> {
-    const starship = config.components.footer.styles.starship;
-    const references = starship.format
-        ? new Set(compiledFooterFormat(starship.format, FOOTER_FORMAT_ALIASES).references)
-        : new Set<string>([
-              ...(starship.segments.cwd ? ["cwd"] : []),
-              ...(starship.segments.gitBranch ? ["git_branch"] : []),
-              ...(starship.segments.gitStatus ? ["git_status"] : []),
-              ...(starship.segments.sessionName ? ["session_name"] : []),
-              ...(starship.segments.sessionDuration ? ["session_duration"] : []),
-              ...(starship.segments.time ? ["time"] : []),
-              ...(starship.segments.cost ? ["cost"] : []),
-              ...(starship.segments.tokens ? ["tokens"] : []),
-              ...(starship.segments.context ? ["auto_compaction"] : []),
-          ]);
-    if (starship.responsive) {
-        for (const name of compiledFooterFormat(starship.compactFormat, FOOTER_FORMAT_ALIASES)
-            .references) {
-            references.add(name);
-        }
-    }
-    return references;
+    return new Set(
+        compiledFooterFormat(
+            config.components.footer.styles.starship.compactFormat,
+            FOOTER_FORMAT_ALIASES,
+        ).references,
+    );
 }
 
 function isTuiContext(ctx: ExtensionContext): boolean {
-    try {
-        const mode = (ctx as ExtensionContext & { mode?: string }).mode;
-        return ctx.hasUI && (mode === undefined || mode === "tui");
-    } catch {
-        return false;
-    }
+    return ctx.hasUI && ctx.mode === "tui";
 }
 
-export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
+export default function (pi: ExtensionAPI) {
     const state: FooterState = createInitialState(emptyGitStatus());
     const sessionLifecycle = new SessionLifecycle();
     const editorOwnerToken = Symbol("zentui-editor-owner");
 
-    const scopeConfig = (config: PolishedTuiConfig): PolishedTuiConfig =>
-        host.skinOnly
-            ? {
-                  ...config,
-                  components: {
-                      ...config.components,
-                      selectorBorders: { ...config.components.selectorBorders, enabled: false },
-                  },
-              }
-            : config;
-    let currentConfig: PolishedTuiConfig = scopeConfig(structuredClone(defaultConfig));
+    const currentConfig: PolishedTuiConfig = config;
 
     let activeTheme: Theme | undefined;
     let requestFooterRender: (() => void) | undefined;
@@ -169,7 +123,6 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
     let sessionTimerRequirements = "";
     let lastDurationLabel = "";
     let lastProjectCwd: string | undefined;
-    const repositoryRoots = new RepositoryRootController();
     let projectRefreshActive = false;
     let activeTuiContext: ExtensionContext | undefined;
 
@@ -228,13 +181,11 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         return { contextPercent: context?.percent, contextWindow: context?.contextWindow };
     };
     const getEditorMeta = (ctx: ExtensionContext) => {
-        if (host.liveModel) syncModelState(state, ctx.model);
         return {
             modelLabel: modelLabelFor(state, currentConfig.components.editor.modelLabel),
             modelId: state.modelId,
             modelName: state.modelName,
             providerLabel: state.providerLabel,
-            fastMode: host.getFastMode?.(ctx),
             sessionName: ctx.sessionManager.getSessionName() ?? "",
             ...getEditorContextMetadata(ctx),
             inputTokens: state.usageTotals.input,
@@ -245,33 +196,16 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
     const getThinkingLevel = () =>
         sessionLifecycle.isCurrent() ? pi.getThinkingLevel() : ("off" as const);
 
-    const footerTelemetry = new FooterTelemetryController();
     const footerReferences = () => activeFooterReferences(currentConfig);
-    const getFooterTelemetry = (ctx: ExtensionContext) =>
-        footerTelemetry.resolve(ctx, {
-            subscription: footerReferences().has("subscription"),
-            autoCompaction: footerReferences().has("auto_compaction"),
-        });
-    const syncFooterTelemetry = (ctx: ExtensionContext) => {
-        const telemetry = getFooterTelemetry(ctx);
-        state.subscription = telemetry.subscription === true;
-        state.autoCompaction = telemetry.autoCompaction === true;
-    };
     const usageTotals = new EventUsageTotalsController();
     const getFooterUsage = (ctx: ExtensionContext) =>
-        usageTotals.resolve(
-            ctx,
-            ["tokens", "cache_read", "cache_write", "cost"].some((name) =>
-                footerReferences().has(name),
-            ),
-        );
+        usageTotals.resolve(ctx, footerReferences().has("tokens"));
     const syncFooterUsage = (ctx: ExtensionContext) =>
         syncUsageState(state, getFooterUsage(ctx), currentConfig.icons.cacheHit);
-    const syncFooterState = (ctx: ExtensionContext) =>
-        syncState(state, ctx, currentConfig.icons.cacheHit, getFooterTelemetry(ctx), {
-            includeContextLabel: false,
-            usageTotals: getFooterUsage(ctx),
-        });
+    const syncFooterState = (ctx: ExtensionContext) => {
+        state.autoCompaction = pi.getSettings().compaction?.enabled ?? true;
+        syncState(state, ctx, getFooterUsage(ctx), currentConfig.icons.cacheHit);
+    };
 
     const ownsInstalledFooter = () =>
         Boolean(
@@ -283,22 +217,15 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         installedFooterToken && ownsInstalledFooter() ? footerReferences() : new Set<string>();
 
     type ProjectRefreshTarget = {
-        repository: RepositoryRootRequest;
+        cwd: string;
         sessionGeneration: number;
     };
     const refreshProjectState = async (
-        { repository, sessionGeneration }: ProjectRefreshTarget,
+        { cwd, sessionGeneration }: ProjectRefreshTarget,
         run: ProjectRefreshRun,
     ) => {
-        const { cwd } = repository;
-        if (
-            !run.isCurrent() ||
-            !sessionLifecycle.isCurrent(sessionGeneration) ||
-            !repositoryRoots.isCurrent(repository)
-        ) {
-            return false;
-        }
-        const git = await readGitStatus(cwd, { readStash: false, readOperationState: true });
+        if (!run.isCurrent() || !sessionLifecycle.isCurrent(sessionGeneration)) return false;
+        const git = await readGitStatus(cwd);
         const previous = projectStateSnapshot(state, lastProjectCwd, undefined);
         lastProjectCwd = applyProjectRefreshToState(state, {
             cwd,
@@ -320,10 +247,7 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
     ) => {
         const sessionGeneration = sessionLifecycle.currentGeneration();
         if (!sessionLifecycle.isCurrent(sessionGeneration)) return;
-        projectRefreshScheduler.schedule(
-            { repository: repositoryRoots.request(ctx.cwd), sessionGeneration },
-            options,
-        );
+        projectRefreshScheduler.schedule({ cwd: ctx.cwd, sessionGeneration }, options);
     };
     const stopProjectRefresh = () => {
         stopRefreshInterval();
@@ -332,7 +256,6 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         projectRefreshActive = false;
         Object.assign(state, emptyGitStatus());
         lastProjectCwd = undefined;
-        repositoryRoots.reset();
     };
     const reconcileProjectRefresh = (ctx: ExtensionContext, force = false) => {
         if (!sessionLifecycle.isCurrent()) {
@@ -479,7 +402,7 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         const baseFactory = getZentuiEditorBaseFactory(factory);
         wrappedEditorFactory = baseFactory;
         installedEditorFactory = factory;
-        editorInstallMode = baseFactory && host.wrapEditor !== false ? "wrapper" : "standalone";
+        editorInstallMode = baseFactory ? "wrapper" : "standalone";
         editorInstalled = true;
         return true;
     };
@@ -601,10 +524,9 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         const baseFactory =
             currentZentuiBaseFactory ??
             (currentFactory && !isZentuiEditorFactory(currentFactory) ? currentFactory : undefined);
-        const nextFactory =
-            baseFactory && host.wrapEditor !== false
-                ? makeWrappedEditorFactory(ctx, baseFactory)
-                : makeEditorFactory(ctx, baseFactory);
+        const nextFactory = baseFactory
+            ? makeWrappedEditorFactory(ctx, baseFactory)
+            : makeEditorFactory(ctx, baseFactory);
         const replacement = replaceEditor(ctx, nextFactory);
         if (!replacement.ok) return replacement;
 
@@ -685,10 +607,7 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
                     reconcileProjectRefresh(ctx, true);
             },
             getThinkingLevel,
-            beforeRender: host.liveModel ? () => syncModelState(state, ctx.model) : undefined,
-            getFastMode: () => host.getFastMode?.(ctx),
             getLiveContext: () => liveContext.get(),
-            getRepositoryRoot: (cwd) => repositoryRoots.cachedRootForCwd(cwd),
             onDispose: () => clearFooterOwnership(ctx, token),
         });
         installedFooterToken = token;
@@ -715,7 +634,6 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
     const reconcileFooter = (ctx: ExtensionContext) => {
         if (effectiveFooterStyle() === "starship") installStatusLine(ctx);
         else uninstallStatusLine(ctx);
-        syncFooterTelemetry(ctx);
     };
 
     const reconcileEditor = (
@@ -774,7 +692,6 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         activeTheme = ctx.ui.theme;
         const staleFooterOwner = ctxFooterOwner(ctx);
         if (typeof staleFooterOwner === "symbol") installedFooterToken = staleFooterOwner;
-        ensureConfigExists();
         syncFooterState(ctx);
         stopProjectRefresh();
 
@@ -785,7 +702,7 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
         } catch {
             // Startup alone may supersede a stale registration from an earlier reload.
         }
-        if (!host.skinOnly) {
+        {
             try {
                 removeSelectorBorderStyle();
             } catch {
@@ -881,22 +798,18 @@ export default function (pi: ExtensionAPI, host: ZentuiHost = {}) {
     pi.on("session_start", async (_event, ctx) => {
         liveContext.clear();
         usageTotals.invalidate();
-        footerTelemetry.reset();
         const lifecycleGeneration = sessionLifecycle.start();
         activeEditor = undefined;
         // Reload synchronously so the static config snapshot is used before any await.
-        currentConfig = scopeConfig(loadConfig());
         if (!sessionLifecycle.isCurrent(lifecycleGeneration)) return;
         state.sessionStartEpoch = Date.now();
         lastProjectCwd = undefined;
-        repositoryRoots.reset();
         installUi(ctx);
         scheduleEditorReconciliation(ctx);
     });
 
     pi.on("session_shutdown", async (_event, ctx) => {
         usageTotals.invalidate();
-        footerTelemetry.reset();
         liveContext.clear();
         cleanupUi(ctx);
     });

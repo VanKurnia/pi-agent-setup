@@ -1,9 +1,6 @@
 import type { ThemeColor } from "@earendil-works/pi-coding-agent";
 import { randomUUID } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { ensureExtConfigDir, extConfigPath } from "../shared/ext-config.ts";
 
 type ThemeLike = {
     fg(color: string, text: string): string;
@@ -532,22 +529,9 @@ function sanitizeExtensionStatusOriginalText(value: string): string {
     return sanitizeExtensionStatusText(result).length > 0 ? result : "";
 }
 
-export const ZENTUI_VARIABLE_CAPABILITY_EVENT = "zentui:variable-capability";
-
-export const ZENTUI_VARIABLE_EVENT = "zentui:variable";
-
-export const ZENTUI_VARIABLE_PROTOCOL_VERSION = 1;
-
 export const MAX_CUSTOM_VARIABLES = 16;
 
 export const MAX_CUSTOM_VARIABLE_KEY_CODE_UNITS = 64;
-
-export const MAX_CUSTOM_VARIABLE_TEXT_CODE_UNITS = 256;
-
-export type CustomVariableUpdate = {
-    key: string;
-    text?: string;
-};
 
 export type CustomVariableColorMode = "original" | "zentui";
 
@@ -657,63 +641,6 @@ export function normalizeTemplateVariables(
 /** Internal width-equivalent probes survive packing only when a complete value fits.
  * Probes are restored before any terminal output; publisher strings are never parsed as probes.
  */
-export class AtomicTemplateValues {
-    private readonly values = new Map<string, { marker: string; probe: string; text: string }>();
-
-    constructor(values: ReadonlyMap<string, string>, source: readonly string[]) {
-        let candidate = 0xe000;
-        const reserved = [...source, ...values.values()].join("");
-        for (const [key, text] of values) {
-            const width = visibleWidth(text);
-            if (!width) continue;
-            while (candidate <= 0xf8ff && reserved.includes(String.fromCharCode(candidate)))
-                candidate++;
-            if (candidate > 0xf8ff) break;
-            const marker = String.fromCharCode(candidate++);
-            if (visibleWidth(marker) !== 1) continue;
-            this.values.set(key, { marker, probe: marker.repeat(width), text });
-        }
-    }
-
-    resolve(key: string): string {
-        return this.values.get(key)?.probe ?? "";
-    }
-
-    omitted(source: readonly string[], rows: readonly string[]): string[] {
-        const input = source.join("\n");
-        const output = rows.join("\n");
-        return [...this.values]
-            .filter(([, { marker, probe }]) => {
-                const expected = input.split(probe).length - 1;
-                const actual = output.split(probe).length - 1;
-                // Also detect partial values cropped before the final packer source was captured.
-                const cells = output.split(marker).length - 1;
-                return expected !== actual || cells !== actual * probe.length;
-            })
-            .map(([key]) => key);
-    }
-
-    restore(rows: readonly string[]): string[] {
-        return rows.map((row) => {
-            for (const { probe, text } of this.values.values()) row = row.replaceAll(probe, text);
-            return row;
-        });
-    }
-}
-/**
- * Icon mode defaults and resolvers.
- *
- * Nerd defaults must stay byte-identical to historical `defaultConfig.icons`,
- * except where intentionally changed to match the Starship Nerd Font preset.
- * User string overrides always win over mode defaults.
- */
-
-export type IconMode = "auto" | "nerd" | "ascii";
-
-export type EffectiveIconMode = Exclude<IconMode, "auto">;
-
-export type IconEnvironment = Readonly<Record<string, string | undefined>>;
-
 export type IconGlyphs = {
     cwd: string;
     git: string;
@@ -736,24 +663,10 @@ export type IconGlyphs = {
     os: string;
 };
 
-export type ResolvedIcons = IconGlyphs & {
-    /** Canonical user choice; Auto is never replaced with an environment-specific value. */
-    mode: IconMode;
-    /** Runtime-only mode derived from the canonical choice and current environment. */
-    effectiveMode: EffectiveIconMode;
-    /** Runtime-only provenance needed when an override equals the active mode default. */
-    osOverridden: boolean;
-};
+export type ResolvedIcons = IconGlyphs;
 
-/**
- * Nerd Font defaults.
- *
- * The `cwd` icon is intentionally empty — Starship's `directory` module
- * has no default symbol. Other defaults match historical values; new
- * additions (e.g. `package`) come from the Starship Nerd Font preset
- * (https://starship.rs/presets/nerd-font).
- */
-export const NERD_DEFAULT_ICONS: IconGlyphs = {
+/** Nerd Font defaults, from the Starship Nerd Font preset (https://starship.rs/presets/nerd-font). */
+export const DEFAULT_ICONS: IconGlyphs = {
     cwd: "",
     git: "",
     ahead: "↑",
@@ -775,110 +688,20 @@ export const NERD_DEFAULT_ICONS: IconGlyphs = {
     os: "",
 };
 
-export const ASCII_DEFAULT_ICONS: IconGlyphs = {
-    cwd: "",
-    git: "*",
-    ahead: "^",
-    behind: "v",
-    diverged: "^v",
-    conflicted: "=",
-    untracked: "?",
-    stashed: "$",
-    modified: "!",
-    staged: "+",
-    renamed: ">",
-    deleted: "x",
-    typechanged: "T",
-    cacheHit: "c",
-    editorPrompt: "",
-    rail: "|",
-    username: "@",
-    time: "t",
-    os: "o",
-};
-
 export const OS_PLATFORM_ICONS_NERD: Record<string, string> = {
     darwin: "\uf179",
     linux: "\uf17c",
     win32: "\uf17a",
 };
 
-export const OS_PLATFORM_ICONS_ASCII: Record<string, string> = {
-    darwin: "mac",
-    linux: "linux",
-    win32: "win",
-};
-
-export function isIconMode(value: unknown): value is IconMode {
-    return value === "auto" || value === "nerd" || value === "ascii";
-}
-
-export function normalizeIconMode(value: unknown): IconMode {
-    return isIconMode(value) ? value : "auto";
-}
-
-export function detectAutoIconMode(env: IconEnvironment): EffectiveIconMode {
-    if (env.ZENTUI_NERD_FONTS === "1") return "nerd";
-    if (env.ZENTUI_NERD_FONTS === "0") return "ascii";
-
-    const termProgram = env.TERM_PROGRAM?.toLowerCase();
-    if (termProgram === "iterm.app" || termProgram === "wezterm" || termProgram === "ghostty") {
-        return "nerd";
-    }
-    if (env.KITTY_WINDOW_ID?.trim() || env.ALACRITTY_SOCKET?.trim()) return "nerd";
-    return "ascii";
-}
-
-export function resolveEffectiveIconMode(
-    mode: IconMode,
-    env: IconEnvironment = process.env,
-): EffectiveIconMode {
-    return mode === "auto" ? detectAutoIconMode(env) : mode;
-}
-
-export function modeDefaultIcons(mode: IconMode, env: IconEnvironment = process.env): IconGlyphs {
-    return resolveEffectiveIconMode(mode, env) === "ascii"
-        ? { ...ASCII_DEFAULT_ICONS }
-        : { ...NERD_DEFAULT_ICONS };
-}
-
-export function resolveConfiguredIcons(
-    mode: IconMode,
-    overrides: Partial<IconGlyphs> = {},
-    env: IconEnvironment = process.env,
-): ResolvedIcons {
-    const effectiveMode = resolveEffectiveIconMode(mode, env);
-    const base = modeDefaultIcons(effectiveMode);
+export function resolveConfiguredIcons(overrides: Partial<IconGlyphs> = {}): ResolvedIcons {
     const rail =
         typeof overrides.rail === "string" && overrides.rail.trim().length > 0
             ? overrides.rail
-            : base.rail;
-    return {
-        mode,
-        effectiveMode,
-        ...base,
-        ...overrides,
-        rail,
-        osOverridden: typeof overrides.os === "string",
-    };
+            : DEFAULT_ICONS.rail;
+    return { ...DEFAULT_ICONS, ...overrides, rail };
 }
 
-/** Map the active mode default by platform while preserving explicit `icons.os` overrides. */
-export function resolveOsIcon(
-    configuredOsIcon: string,
-    mode: IconMode = "auto",
-    platform: string = process.platform,
-    env: IconEnvironment = process.env,
-    osOverridden = false,
-): string {
-    if (osOverridden) return configuredOsIcon;
-    const effectiveMode = resolveEffectiveIconMode(mode, env);
-    const modeDefault = modeDefaultIcons(effectiveMode).os;
-    if (configuredOsIcon !== modeDefault) return configuredOsIcon;
-    const platformMap =
-        effectiveMode === "ascii" ? OS_PLATFORM_ICONS_ASCII : OS_PLATFORM_ICONS_NERD;
-    return platformMap[platform] ?? configuredOsIcon;
-}
 /** Explicit Zentui template names; host segment IDs are not template aliases. */
 export const HOST_TEMPLATE_VARIABLES = [
     "session_id",
@@ -945,7 +768,7 @@ export type UserMessageStyle = "framed" | "framed-copy-friendly" | "compact" | "
 
 export type SelectorBorderStyle = "zentui";
 
-export type FooterStyle = "native" | "starship" | "hidden";
+export type FooterStyle = "starship";
 
 export type EditorBorderColorMode = "static" | "adaptive";
 
@@ -956,9 +779,7 @@ export type CompactFooterMaxLines = 1 | 2 | 3 | "unlimited";
 export type ExtensionStatusColorMode = "zentui" | "original";
 
 export const DEFAULT_COMPACT_FOOTER_FORMAT =
-    "$cwd$wrap(in $session_name)$wrap(on $git_branch) $git_status$wrap$context$wrap_sep$tokens";
-
-export const DEFAULT_EDITOR_METADATA_FORMAT = "$model  $provider(  $thinking)(  $fast_mode)";
+    "$cwd$wrap(in $session_name)$wrap(on $git_branch) $git_status$fill$context$wrap_sep$tokens";
 
 export type ContextThresholds = { warning: number; error: number };
 
@@ -969,28 +790,6 @@ export type PathDisplayConfig = { mode: PathDisplayMode; depth: number };
 export type GitBranchMaxLength = "full" | number;
 
 export type GitBranchConfig = { maxLength: GitBranchMaxLength };
-
-export type GitCommitConfig = { hashLength: number; onlyDetached: boolean; showTag: boolean };
-
-export type GitMetricsConfig = { onlyNonzero: boolean; ignoreSubmodules: boolean };
-
-export type FooterSegmentsConfig = {
-    cwd: boolean;
-    sessionName: boolean;
-    gitBranch: boolean;
-    gitStatus: boolean;
-    gitCounts: boolean;
-    gitCommit: boolean;
-    gitMetrics: boolean;
-    modelInfo: boolean;
-    context: boolean;
-    tokens: boolean;
-    cost: boolean;
-    sessionDuration: boolean;
-    username: boolean;
-    time: boolean;
-    os: boolean;
-};
 
 export type TemplateVariableConfig = {
     variables?: Record<string, string>;
@@ -1061,18 +860,12 @@ export type SelectorBordersComponentConfig = {
 };
 
 export type StarshipFooterStyleConfig = TemplateVariableConfig & {
-    format: string;
-    responsive: boolean;
     compactFormat: string;
     compactMaxLines: CompactFooterMaxLines;
     separator: SeparatorStyle;
-    contextStyle: ContextStyle;
     contextThresholds: ContextThresholds;
     pathDisplay: PathDisplayConfig;
-    segments: FooterSegmentsConfig;
     gitBranch: GitBranchConfig;
-    gitCommit: GitCommitConfig;
-    gitMetrics: GitMetricsConfig;
 };
 
 export type FooterComponentConfig = {
@@ -1182,87 +975,61 @@ export const FOOTER_FORMAT_ALIASES: Record<string, string> = {
     separator: "sep",
 };
 
-export const configPath = extConfigPath("zentui.json");
-
-const defaultFooterSegments: FooterSegmentsConfig = {
-    cwd: true,
-    sessionName: true,
-    gitBranch: true,
-    gitStatus: true,
-    gitCounts: false,
-    gitCommit: false,
-    gitMetrics: false,
-    modelInfo: false,
-    context: true,
-    tokens: true,
-    cost: true,
-    sessionDuration: false,
-    username: false,
-    time: false,
-    os: false,
-};
-
-const defaultStarshipStyle: StarshipFooterStyleConfig = {
-    format: "",
-    responsive: true,
+const starshipStyle: StarshipFooterStyleConfig = {
     compactFormat: DEFAULT_COMPACT_FOOTER_FORMAT,
     compactMaxLines: 2,
-    separator: "pipe",
-    contextStyle: "text",
+    separator: "dot",
     contextThresholds: { warning: 70, error: 90 },
     pathDisplay: { mode: "basename", depth: 0 },
-    segments: defaultFooterSegments,
     gitBranch: { maxLength: "full" },
-    gitCommit: { hashLength: 7, onlyDetached: true, showTag: true },
-    gitMetrics: { onlyNonzero: true, ignoreSubmodules: false },
 };
 
-const defaultComponents: ComponentsConfig = {
+const components: ComponentsConfig = {
     editor: {
         enabled: true,
-        style: "opencode",
-        colorSource: "terminal",
-        borderColorMode: "static",
+        style: "opencode-copy-friendly",
+        colorSource: "theme",
+        borderColorMode: "adaptive",
         modelLabel: "id",
         viewportIndicators: true,
         styles: {
             opencode: {
-                metadataFormat: DEFAULT_EDITOR_METADATA_FORMAT,
+                metadataFormat: "$model  $provider(  $thinking)",
                 completionMenu: "palette",
             },
             "opencode-copy-friendly": {
-                metadataFormat: DEFAULT_EDITOR_METADATA_FORMAT,
+                metadataFormat: "$model  $provider(  $thinking)",
                 completionMenu: "palette",
             },
         },
     },
     userMessages: {
         enabled: true,
-        style: "framed",
+        style: "framed-copy-friendly",
         colorSource: "terminal",
         styles: { framed: {}, "framed-copy-friendly": {}, compact: {}, labeled: {} },
     },
     selectorBorders: { enabled: true, style: "zentui", colorSource: "terminal" },
     footer: {
         style: "starship",
-        colorSource: "terminal",
+        colorSource: "theme",
         modelLabel: "id",
-        styles: { starship: defaultStarshipStyle },
+        styles: { starship: starshipStyle },
     },
 };
 
-export const defaultConfig: PolishedTuiConfig = {
+export const config: PolishedTuiConfig = {
     projectRefreshIntervalMs: 30_000,
-    icons: resolveConfiguredIcons("auto"),
+    icons: resolveConfiguredIcons(),
     colors: {
         cwd: "bold cyan",
         sessionName: "bold green",
         gitBranch: "bold purple",
         gitStatus: "bold red",
-        contextNormal: "bright-black",
+        contextNormal: "text",
         contextWarning: "bold yellow",
         contextError: "bold red",
-        tokens: "bright-black",
+        tokens: "text",
         cost: "bold green",
         separator: "bright-black",
         extensionStatus: "bright-black",
@@ -1274,56 +1041,11 @@ export const defaultConfig: PolishedTuiConfig = {
         time: "bold yellow",
         os: "bold white",
     },
-    components: defaultComponents,
+    components,
 };
 
 type ConfigRecord = Record<string, unknown>;
 
 export function isRecord(value: unknown): value is ConfigRecord {
     return value !== null && typeof value === "object" && !Array.isArray(value);
-}
-
-/** JSON values override defaults only where the default already declares that key with the same type. */
-function mergeKnown(base: unknown, override: unknown): unknown {
-    if (!isRecord(base)) {
-        if (typeof base === "string") return typeof override === "string" ? override : base;
-        if (typeof base === "boolean") return typeof override === "boolean" ? override : base;
-        if (typeof base === "number") {
-            return typeof override === "number" && Number.isFinite(override) ? override : base;
-        }
-        return base;
-    }
-    if (!isRecord(override)) return base;
-    const merged: ConfigRecord = { ...base };
-    for (const [key, value] of Object.entries(override)) {
-        if (key in base) merged[key] = mergeKnown(base[key], value);
-    }
-    return merged;
-}
-
-function readConfig(): ConfigRecord {
-    try {
-        const parsed: unknown = JSON.parse(readFileSync(configPath, "utf8"));
-        return isRecord(parsed) ? parsed : {};
-    } catch {
-        return {};
-    }
-}
-
-export function loadConfig(): PolishedTuiConfig {
-    const raw = readConfig();
-    const merged = mergeKnown(structuredClone(defaultConfig), raw) as PolishedTuiConfig;
-    const iconMode = normalizeIconMode(isRecord(raw.icons) ? raw.icons.mode : undefined);
-    merged.icons = resolveConfiguredIcons(iconMode satisfies IconMode);
-    return merged;
-}
-
-export function ensureConfigExists(): void {
-    if (existsSync(configPath)) return;
-    try {
-        ensureExtConfigDir();
-        writeFileSync(configPath, `${JSON.stringify(defaultConfig, null, 2)}\n`, "utf8");
-    } catch {
-        // A read-only agent directory keeps the in-memory defaults.
-    }
 }
