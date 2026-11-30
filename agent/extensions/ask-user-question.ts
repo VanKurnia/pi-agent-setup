@@ -1,15 +1,23 @@
-import type { ExtensionAPI, ExtensionToolContext, Theme } from "@earendil-works/pi-coding-agent";
+import type {
+    ExtensionAPI,
+    ExtensionToolContext,
+    KeybindingsManager,
+    Theme,
+} from "@earendil-works/pi-coding-agent";
+import { DynamicBorder } from "@earendil-works/pi-coding-agent";
 import {
     CombinedAutocompleteProvider,
+    Container,
     Editor,
+    Key,
+    SelectList,
+    Spacer,
+    Text,
     type AutocompleteProvider,
     type EditorTheme,
-    Key,
-    Text,
+    type SelectListTheme,
     type TUI,
     matchesKey,
-    visibleWidth,
-    wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -101,7 +109,7 @@ const AskUserQuestionParams = Type.Object({
     ),
 });
 
-export function normalizeOptions(
+function normalizeOptions(
     options: Array<{ label: string; value?: string; description?: string }> | undefined,
 ): AskOption[] {
     return (options || [])
@@ -132,25 +140,54 @@ function createEditorTheme(theme: Theme): EditorTheme {
     };
 }
 
-function addWrappedWithPrefix(prefix: string, text: string, lines: string[], width: number): void {
-    const prefixWidth = visibleWidth(prefix);
-    if (prefixWidth >= width) {
-        // Prefix alone fills the line — fall back: push prefix, then wrap text
-        lines.push(prefix);
-        for (const line of wrapTextWithAnsi(text, width)) {
-            lines.push(line);
-        }
-        return;
-    }
-    const contentWidth = width - prefixWidth;
-    const wrapped = wrapTextWithAnsi(text, contentWidth);
-    const continuationPrefix = " ".repeat(prefixWidth);
-    for (let i = 0; i < wrapped.length; i++) {
-        lines.push(`${i === 0 ? prefix : continuationPrefix}${wrapped[i]}`);
-    }
+function createListTheme(theme: Theme): SelectListTheme {
+    return createEditorTheme(theme).selectList;
 }
 
-export function formatAnswerForModel(answer: AskAnswer): string {
+/** Rows a list shows before it starts scrolling through the selection. */
+const MAX_VISIBLE_ROWS = 14;
+
+/**
+ * Dialog shell: accent frame, question and its details, then the body the caller fills in.
+ */
+function createDialog(theme: Theme, question: string, context: string | undefined) {
+    const border = (line: string) => theme.fg("accent", line);
+    const container = new Container();
+    container.addChild(new DynamicBorder(border));
+    container.addChild(new Text(theme.fg("text", question), 1, 0));
+    if (context) {
+        container.addChild(new Spacer(1));
+        container.addChild(new Text(theme.fg("muted", context), 1, 0));
+    }
+    container.addChild(new Spacer(1));
+
+    const body = new Container();
+    container.addChild(body);
+
+    const footer = new Text("", 1, 0);
+    container.addChild(new Spacer(1));
+    container.addChild(footer);
+    container.addChild(new DynamicBorder(border));
+
+    return {
+        body,
+        footer,
+        view(handleInput: (data: string) => void) {
+            return {
+                render: (width: number) => container.render(width),
+                invalidate: () => container.invalidate(),
+                handleInput,
+            };
+        },
+    };
+}
+
+function footerLines(theme: Theme, hint: string, warning?: string): string {
+    const hintLine = theme.fg("dim", hint);
+    return warning ? `${theme.fg("warning", warning)}\n${hintLine}` : hintLine;
+}
+
+function formatAnswerForModel(answer: AskAnswer): string {
     switch (answer.type) {
         case "text":
             return answer.label;
@@ -172,7 +209,7 @@ function answerSortRank(answer: AskAnswer): number {
     }
 }
 
-export function sortAnswers(answers: AskAnswer[]): AskAnswer[] {
+function sortAnswers(answers: AskAnswer[]): AskAnswer[] {
     return [...answers].sort((a, b) => answerSortRank(a) - answerSortRank(b));
 }
 
@@ -183,18 +220,11 @@ function buildStructuredResult(
     answers: AskAnswer[],
     context?: string,
     message?: string,
-) {
-    return {
-        status,
-        question,
-        context,
-        mode,
-        answers,
-        message,
-    } as AskUserQuestionResultDetails;
+): AskUserQuestionResultDetails {
+    return { status, question, context, mode, answers, message };
 }
 
-export function cancelledResult(question: string, mode: AskUserQuestionMode, context?: string) {
+function cancelledResult(question: string, mode: AskUserQuestionMode, context?: string) {
     const message = "User cancelled the question";
     return {
         content: [{ type: "text" as const, text: message }],
@@ -202,7 +232,7 @@ export function cancelledResult(question: string, mode: AskUserQuestionMode, con
     };
 }
 
-export function unavailableResult(
+function unavailableResult(
     question: string,
     mode: AskUserQuestionMode,
     message: string,
@@ -214,7 +244,7 @@ export function unavailableResult(
     };
 }
 
-export function buildResult(
+function buildResult(
     question: string,
     context: string | undefined,
     mode: AskUserQuestionMode,
@@ -249,57 +279,27 @@ function optionItems(options: AskOption[]): OptionItem[] {
     return options.map((option, index) => ({ ...option, kind: "option", index: index + 1 }));
 }
 
-function dialogHeader(
-    theme: Theme,
-    question: string,
-    context: string | undefined,
-    width: number,
-): string[] {
-    const lines = [theme.fg("accent", "─".repeat(width))];
-    addWrappedWithPrefix(" ", theme.fg("text", question), lines, width);
-    if (context) {
-        lines.push("");
-        addWrappedWithPrefix(" ", theme.fg("muted", context), lines, width);
-    }
-    lines.push("");
-    return lines;
-}
-
-function dialogFooter(
-    lines: string[],
-    theme: Theme,
-    width: number,
-    hint: string,
-    warning?: string,
-): void {
-    lines.push("");
-    if (warning) lines.push(theme.fg("warning", ` ${warning}`));
-    lines.push(theme.fg("dim", ` ${hint}`), theme.fg("accent", "─".repeat(width)));
-}
-
-function editorLines(editor: Editor, width: number): string[] {
-    return editor.render(Math.max(1, width - 2)).map((line) => ` ${line}`);
-}
-
-// Esc closes an open suggestion list before the screen acts on it, and Enter applies the
-// highlighted suggestion instead of submitting, which a `/` completion would otherwise do.
-function handleAnswerEditorInput(editor: Editor, data: string, tui: TUI): boolean {
+/**
+ * While its suggestion list is open the editor owns the keyboard, except Enter: the editor would
+ * submit instead of applying the highlighted completion, which is what Tab does.
+ */
+function handleAutocompleteInput(editor: Editor, data: string, tui: TUI): boolean {
     if (!editor.isShowingAutocomplete()) return false;
-    if (matchesKey(data, Key.escape)) {
-        editor.handleInput(data);
-    } else if (matchesKey(data, Key.enter)) {
-        editor.handleInput("\t");
-    } else {
-        return false;
-    }
+    editor.handleInput(matchesKey(data, Key.enter) ? "\t" : data);
     tui.requestRender();
     return true;
 }
 
-function handleEditModeInput(editor: Editor, data: string, tui: TUI, onCancel: () => void): void {
-    if (handleAnswerEditorInput(editor, data, tui)) return;
-    if (matchesKey(data, Key.escape)) {
-        onCancel();
+function handleEditModeInput(
+    editor: Editor,
+    kb: KeybindingsManager,
+    data: string,
+    tui: TUI,
+    onBack: () => void,
+): void {
+    if (handleAutocompleteInput(editor, data, tui)) return;
+    if (kb.matches(data, "tui.select.cancel")) {
+        onBack();
         tui.requestRender();
         return;
     }
@@ -313,32 +313,25 @@ async function askFreeText(
     context: string | undefined,
     autocomplete: AutocompleteProvider,
 ): Promise<string | null> {
-    // pi is waiting on the user, not working: report OSC 7501 "blocked" for this inline dialog.
     return ctx.ui.custom(
-        (tui, theme, _keybindings, done: (result: string | null) => void) => {
+        (tui, theme, kb, done: (result: string | null) => void) => {
+            const dialog = createDialog(theme, question, context);
             const editor = createAnswerEditor(tui, theme, autocomplete);
-
             editor.onSubmit = (value) => done(value);
+            dialog.body.addChild(editor);
+            dialog.footer.setText(footerLines(theme, "Enter to submit • Tab insert • Esc cancel"));
 
-            function handleInput(data: string) {
-                if (handleAnswerEditorInput(editor, data, tui)) return;
-                if (matchesKey(data, Key.escape)) {
+            return dialog.view((data) => {
+                if (handleAutocompleteInput(editor, data, tui)) return;
+                if (kb.matches(data, "tui.select.cancel")) {
                     done(null);
                     return;
                 }
                 editor.handleInput(data);
                 tui.requestRender();
-            }
-
-            function render(width: number): string[] {
-                const lines = dialogHeader(theme, question, context, width);
-                lines.push(...editorLines(editor, width));
-                dialogFooter(lines, theme, width, "Enter to submit • Tab insert • Esc cancel");
-                return lines;
-            }
-
-            return { render, invalidate: () => {}, handleInput };
+            });
         },
+        // pi is waiting on the user, not working: report OSC 7501 "blocked" for this inline dialog.
         { blocked: { kind: "question", message: question } },
     );
 }
@@ -362,10 +355,36 @@ async function askSingleChoice({
     ];
 
     return ctx.ui.custom(
-        (tui, theme, _keybindings, done: (result: AskAnswer | null) => void) => {
-            let cursor = 0;
-            let editMode = false;
+        (tui, theme, kb, done: (result: AskAnswer | null) => void) => {
+            const dialog = createDialog(theme, question, context);
             const editor = createAnswerEditor(tui, theme, autocomplete);
+            let editMode = false;
+
+            const list = new SelectList(
+                items.map((item, position) => ({
+                    value: String(position),
+                    label: item.kind === "option" ? `${item.index}. ${item.label}` : item.label,
+                    description: item.kind === "option" ? item.description : undefined,
+                })),
+                MAX_VISIBLE_ROWS,
+                createListTheme(theme),
+            );
+            list.onCancel = () => done(null);
+            list.onSelect = (selected) => {
+                const item = items[Number(selected.value)];
+                if (item.kind !== "other") {
+                    done({
+                        type: "option",
+                        label: item.label,
+                        value: item.value,
+                        index: item.index,
+                    });
+                    return;
+                }
+                editMode = true;
+                editor.setText("");
+                renderBody();
+            };
 
             editor.onSubmit = (value) => {
                 const trimmed = value.trim();
@@ -373,79 +392,42 @@ async function askSingleChoice({
                 done({ type: "other", label: trimmed, value: trimmed });
             };
 
-            function handleInput(data: string) {
+            function renderBody(): void {
+                dialog.body.clear();
+                dialog.body.addChild(list);
                 if (editMode) {
-                    handleEditModeInput(editor, data, tui, () => {
-                        editMode = false;
-                        editor.setText("");
-                    });
-                    return;
-                }
-                if (matchesKey(data, Key.up)) {
-                    cursor = Math.max(0, cursor - 1);
-                    tui.requestRender();
-                    return;
-                }
-                if (matchesKey(data, Key.down)) {
-                    cursor = Math.min(items.length - 1, cursor + 1);
-                    tui.requestRender();
-                    return;
-                }
-                if (matchesKey(data, Key.escape)) {
-                    done(null);
-                    return;
-                }
-                if (!matchesKey(data, Key.enter)) return;
-
-                const item = items[cursor];
-                if (item.kind === "other") {
-                    editMode = true;
-                    editor.setText("");
-                    tui.requestRender();
-                    return;
-                }
-                done({ type: "option", label: item.label, value: item.value, index: item.index });
-            }
-
-            function render(width: number): string[] {
-                const lines = dialogHeader(theme, question, context, width);
-                const add = (...rows: string[]) => lines.push(...rows);
-
-                for (const [index, item] of items.entries()) {
-                    const focused = index === cursor;
-                    const label =
-                        item.kind === "option" ? `${item.index}. ${item.label}` : item.label;
-                    const color = focused ? "accent" : "text";
-                    add(`${focused ? theme.fg("accent", "> ") : "  "}${theme.fg(color, label)}`);
-                    if (item.kind === "option" && item.description) {
-                        addWrappedWithPrefix(
-                            "     ",
-                            theme.fg("muted", item.description),
-                            lines,
-                            width,
-                        );
-                    }
-                }
-
-                if (editMode) {
-                    add(
-                        "",
-                        theme.fg("muted", " Write your custom answer:"),
-                        ...editorLines(editor, width),
+                    dialog.body.addChild(
+                        new Text(theme.fg("muted", "Write your custom answer:"), 1, 0),
                     );
-                    dialogFooter(
-                        lines,
+                    dialog.body.addChild(editor);
+                }
+                dialog.body.invalidate();
+                dialog.footer.setText(
+                    footerLines(
                         theme,
-                        width,
-                        "Enter to submit • Tab insert • Esc to go back",
-                    );
-                } else {
-                    dialogFooter(lines, theme, width, "↑↓ navigate • Enter select • Esc cancel");
-                }
-                return lines;
+                        editMode
+                            ? "Enter to submit • Tab insert • Esc to go back"
+                            : "↑↓ navigate • Enter select • Esc cancel",
+                    ),
+                );
+                tui.requestRender();
             }
 
-            return { render, invalidate: () => {}, handleInput };
+            function handleInput(data: string): void {
+                if (!editMode) {
+                    list.handleInput(data);
+                    tui.requestRender();
+                    return;
+                }
+                handleEditModeInput(editor, kb, data, tui, () => {
+                    editMode = false;
+                    editor.setText("");
+                    renderBody();
+                });
+            }
+
+            renderBody();
+            return dialog.view(handleInput);
         },
         { blocked: { kind: "question", message: question } },
     );
@@ -465,12 +447,14 @@ async function askMultiChoice(
     ];
 
     return ctx.ui.custom(
-        (tui, theme, _keybindings, done: (result: AskAnswer[] | null) => void) => {
-            let cursor = 0;
-            let editMode = false;
-            let otherAnswer: string | undefined;
-            const checked = new Set<number>();
+        (tui, theme, kb, done: (result: AskAnswer[] | null) => void) => {
+            const dialog = createDialog(theme, question, context);
             const editor = createAnswerEditor(tui, theme, autocomplete);
+            const checked = new Set<number>();
+            let otherAnswer: string | undefined;
+            let editMode = false;
+            let cursor = 0;
+            let list = createList();
 
             function selectedCount(): number {
                 return checked.size + (otherAnswer === undefined ? 0 : 1);
@@ -493,16 +477,56 @@ async function askMultiChoice(
                 return sortAnswers(picked);
             }
 
-            function toggle(index: number) {
-                if (checked.has(index)) checked.delete(index);
-                else checked.add(index);
-                tui.requestRender();
+            function rowLabel(item: MultiChoiceItem): string {
+                switch (item.kind) {
+                    case "option":
+                        return `${checked.has(item.index) ? "[x]" : "[ ]"} ${item.index}. ${item.label}`;
+                    case "other":
+                        return otherAnswer === undefined
+                            ? `[ ] ${item.label}`
+                            : `[x] ${item.label} — ${otherAnswer}`;
+                    case "submit":
+                        return selectedCount() > 0
+                            ? `✓ Submit (${selectedCount()} selected)`
+                            : "○ Submit";
+                }
             }
 
-            function openOtherEditor() {
-                editMode = true;
-                editor.setText(otherAnswer ?? "");
-                tui.requestRender();
+            function createList(): SelectList {
+                const next = new SelectList(
+                    items.map((item, position) => ({
+                        value: String(position),
+                        label: rowLabel(item),
+                        description: item.kind === "option" ? item.description : undefined,
+                    })),
+                    MAX_VISIBLE_ROWS,
+                    createListTheme(theme),
+                );
+                next.setSelectedIndex(cursor);
+                next.onCancel = () => done(null);
+                next.onSelect = (selected) => select(items[Number(selected.value)]);
+                next.onSelectionChange = (selected) => {
+                    cursor = Number(selected.value);
+                };
+                return next;
+            }
+
+            function select(item: MultiChoiceItem): void {
+                switch (item.kind) {
+                    case "option":
+                        if (checked.has(item.index)) checked.delete(item.index);
+                        else checked.add(item.index);
+                        renderBody();
+                        return;
+                    case "other":
+                        editMode = true;
+                        editor.setText(otherAnswer ?? "");
+                        renderBody();
+                        return;
+                    case "submit":
+                        if (selectedCount() > 0) done(answers());
+                        return;
+                }
             }
 
             editor.onSubmit = (value) => {
@@ -510,133 +534,70 @@ async function askMultiChoice(
                 if (!trimmed) return;
                 otherAnswer = trimmed;
                 editMode = false;
-                tui.requestRender();
+                renderBody();
             };
 
-            function handleInput(data: string) {
+            function renderBody(): void {
+                list = createList();
+                dialog.body.clear();
+                dialog.body.addChild(list);
                 if (editMode) {
-                    handleEditModeInput(editor, data, tui, () => {
+                    dialog.body.addChild(
+                        new Text(theme.fg("muted", "Write your custom answer:"), 1, 0),
+                    );
+                    dialog.body.addChild(editor);
+                }
+                dialog.body.invalidate();
+                dialog.footer.setText(
+                    footerLines(
+                        theme,
+                        editMode
+                            ? "Enter to save • Tab insert • Esc to go back"
+                            : "↑↓ navigate • Space toggle • Enter edit/submit • Esc cancel",
+                        !editMode && selectedCount() === 0
+                            ? "Select at least one answer before submitting."
+                            : undefined,
+                    ),
+                );
+                tui.requestRender();
+            }
+
+            function handleInput(data: string): void {
+                if (editMode) {
+                    handleEditModeInput(editor, kb, data, tui, () => {
                         editMode = false;
                         editor.setText(otherAnswer ?? "");
+                        renderBody();
                     });
                     return;
                 }
-                if (matchesKey(data, Key.up)) {
-                    cursor = Math.max(0, cursor - 1);
-                    tui.requestRender();
-                    return;
-                }
-                if (matchesKey(data, Key.down)) {
-                    cursor = Math.min(items.length - 1, cursor + 1);
-                    tui.requestRender();
-                    return;
-                }
-                if (matchesKey(data, Key.escape)) {
-                    done(null);
-                    return;
-                }
-
-                const item = items[cursor];
-                if (item.kind === "submit") {
-                    if (matchesKey(data, Key.enter) && selectedCount() > 0) done(answers());
-                    return;
-                }
-                if (item.kind === "other") {
-                    const isSpace = matchesKey(data, Key.space);
-                    if (!isSpace && !matchesKey(data, Key.enter)) return;
-                    if (isSpace && otherAnswer !== undefined) {
-                        otherAnswer = undefined;
-                        tui.requestRender();
-                        return;
+                if (matchesKey(data, Key.space)) {
+                    const selected = list.getSelectedItem();
+                    const item = selected ? items[Number(selected.value)] : undefined;
+                    if (item?.kind === "option") {
+                        select(item);
+                    } else if (item?.kind === "other") {
+                        if (otherAnswer === undefined) select(item);
+                        else {
+                            otherAnswer = undefined;
+                            renderBody();
+                        }
                     }
-                    openOtherEditor();
                     return;
                 }
-                if (matchesKey(data, Key.space) || matchesKey(data, Key.enter)) toggle(item.index);
+                list.handleInput(data);
+                tui.requestRender();
             }
 
-            function render(width: number): string[] {
-                const lines = dialogHeader(theme, question, context, width);
-                const add = (...rows: string[]) => lines.push(...rows);
-                const count = selectedCount();
-
-                for (const [index, item] of items.entries()) {
-                    const focused = index === cursor;
-                    const prefix = focused ? theme.fg("accent", "> ") : "  ";
-
-                    if (item.kind === "submit") {
-                        const label = count > 0 ? `✓ Submit (${count} selected)` : "○ Submit";
-                        const color = focused ? "accent" : count > 0 ? "success" : "dim";
-                        add(`${prefix}${theme.fg(color, label)}`);
-                        continue;
-                    }
-                    if (item.kind === "other") {
-                        const picked = otherAnswer !== undefined;
-                        const suffix = picked ? ` — ${otherAnswer}` : "";
-                        const label = `${picked ? "[x]" : "[ ]"} ${item.label}${suffix}`;
-                        const color = focused ? "accent" : picked ? "success" : "text";
-                        add(`${prefix}${theme.fg(color, label)}`);
-                        continue;
-                    }
-                    const isChecked = checked.has(item.index);
-                    const label = `${isChecked ? "[x]" : "[ ]"} ${item.index}. ${item.label}`;
-                    const color = focused ? "accent" : isChecked ? "success" : "text";
-                    add(`${prefix}${theme.fg(color, label)}`);
-                    if (item.description) {
-                        addWrappedWithPrefix(
-                            "     ",
-                            theme.fg("muted", item.description),
-                            lines,
-                            width,
-                        );
-                    }
-                }
-
-                if (editMode) {
-                    add(
-                        "",
-                        theme.fg("muted", " Write your custom answer:"),
-                        ...editorLines(editor, width),
-                    );
-                    dialogFooter(
-                        lines,
-                        theme,
-                        width,
-                        "Enter to save • Tab insert • Esc to go back",
-                    );
-                } else {
-                    dialogFooter(
-                        lines,
-                        theme,
-                        width,
-                        "↑↓ navigate • Space toggle • Enter edit/submit • Esc cancel",
-                        count === 0 ? "Select at least one answer before submitting." : undefined,
-                    );
-                }
-                return lines;
-            }
-
-            return { render, invalidate: () => {}, handleInput };
+            renderBody();
+            return dialog.view(handleInput);
         },
         { blocked: { kind: "question", message: question } },
     );
 }
 
-// Mutex to serialize concurrent UI interactions.
-// showExtensionCustom/editor can only handle one active call at a time.
-let uiLock: Promise<void> = Promise.resolve();
-
-function withUILock<T>(fn: () => Promise<T>): Promise<T> {
-    const prev = uiLock;
-    let release: () => void;
-    uiLock = new Promise<void>((r) => {
-        release = r;
-    });
-    return prev.then(fn).finally(() => release!());
-}
-
 export default function askUserQuestion(pi: ExtensionAPI) {
-    pi.registerTool({
+    pi.registerTool<typeof AskUserQuestionParams, AskUserQuestionResultDetails>({
         name: "ask_user_question",
         label: "ask_user_question",
         exposure: "model-only",
@@ -669,57 +630,47 @@ export default function askUserQuestion(pi: ExtensionAPI) {
                 );
             }
 
-            return withUILock(async () => {
-                const autocomplete = new CombinedAutocompleteProvider(
-                    pi.getCommands(),
-                    ctx.cwd,
-                    "fd",
-                );
+            const autocomplete = new CombinedAutocompleteProvider(pi.getCommands(), ctx.cwd, "fd");
 
-                if (mode === "text") {
-                    const answer = await askFreeText(ctx, params.question, context, autocomplete);
-                    if (answer === null) {
-                        return cancelledResult(params.question, mode, context);
-                    }
-                    return buildResult(params.question, context, mode, [
-                        { type: "text", label: answer.trim(), value: answer.trim() },
-                    ]);
+            if (mode === "text") {
+                const answer = await askFreeText(ctx, params.question, context, autocomplete);
+                if (answer === null) {
+                    return cancelledResult(params.question, mode, context);
                 }
+                return buildResult(params.question, context, mode, [
+                    { type: "text", label: answer.trim(), value: answer.trim() },
+                ]);
+            }
 
-                if (mode === "single-select") {
-                    const answer = await askSingleChoice({
-                        ctx,
-                        question: params.question,
-                        context,
-                        options,
-                        autocomplete,
-                    });
-                    if (!answer) {
-                        return cancelledResult(params.question, mode, context);
-                    }
-                    return buildResult(params.question, context, mode, [answer]);
-                }
-
-                const answers = await askMultiChoice(
+            if (mode === "single-select") {
+                const answer = await askSingleChoice({
                     ctx,
-                    params.question,
+                    question: params.question,
                     context,
                     options,
                     autocomplete,
-                );
-                if (!answers) {
+                });
+                if (!answer) {
                     return cancelledResult(params.question, mode, context);
                 }
-                return buildResult(params.question, context, mode, answers);
-            });
+                return buildResult(params.question, context, mode, [answer]);
+            }
+
+            const answers = await askMultiChoice(
+                ctx,
+                params.question,
+                context,
+                options,
+                autocomplete,
+            );
+            if (!answers) {
+                return cancelledResult(params.question, mode, context);
+            }
+            return buildResult(params.question, context, mode, answers);
         },
 
         renderCall(args, theme) {
-            const options = normalizeOptions(
-                args.options as
-                    | Array<{ label: string; value?: string; description?: string }>
-                    | undefined,
-            );
+            const options = normalizeOptions(args.options);
             let text =
                 theme.fg("toolTitle", theme.bold("ask_user_question ")) +
                 theme.fg("muted", args.question);
@@ -737,7 +688,7 @@ export default function askUserQuestion(pi: ExtensionAPI) {
         },
 
         renderResult(result, _options, theme) {
-            const details = result.details as AskUserQuestionResultDetails | undefined;
+            const details = result.details;
             if (!details) {
                 const first = result.content[0];
                 return new Text(first?.type === "text" ? first.text : "", 0, 0);
