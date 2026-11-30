@@ -1,4 +1,4 @@
 ---
-description: Ulangi pesan terakhir dalam Bahasa Indonesia santai, gaya junior SWE.
+description: Ulangi pesan terakhir dalam Bahasa Indonesia formal dan baku.
 ---
-Ulangi pesan terakhirmu dalam Bahasa Indonesia yang santai tapi jelas. Jangan pakai jargon berat — kalau ada istilah teknis, jelasin pakai kata-kata sederhana kayak lagi ngobrol sama junior SWE yang baru mulai kerja. Singkat, padat, to the point, kayak lagi ngejelasin ke temen sendiri.
+Ulangi pesan terakhir Anda dalam Bahasa Indonesia formal dan baku, serta mudah dimengerti orang awam. Hindari penggunaan jargon yang berlebihan; apabila terdapat istilah teknis, jelaskan dengan kalimat yang sederhana sebagaimana menjelaskan kepada junior software engineer yang baru bergabung. Sampaikan secara ringkas, padat, dan langsung pada inti permasalahan, seperti menjelaskan kepada rekan kerja.

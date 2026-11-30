@@ -646,12 +646,6 @@ export function truncateFooterText(text: string, width: number, ellipsis: string
     return truncated + (activeLink ? "\x1b]8;;\x07" : "");
 }
 
-export type FooterZones = {
-    left: string;
-    middle: string;
-    right: string;
-};
-
 export function compactChunkBudget(innerWidth: number): number {
     return Math.max(8, Math.floor((innerWidth - 1) / 2));
 }
@@ -1191,7 +1185,7 @@ const C1_PM = 0x9e;
 
 const C1_APC = 0x9f;
 
-function consumeCsi(value: string, start: number): number {
+export function consumeCsi(value: string, start: number): number {
     for (let index = start; index < value.length; index++) {
         const code = value.charCodeAt(index);
         if (code === CAN || code === SUB) return index + 1;
@@ -1200,7 +1194,7 @@ function consumeCsi(value: string, start: number): number {
     return value.length;
 }
 
-function consumeControlString(value: string, start: number, allowBel: boolean): number {
+export function consumeControlString(value: string, start: number, allowBel: boolean): number {
     for (let index = start; index < value.length; index++) {
         const code = value.charCodeAt(index);
         if (code === CAN || code === SUB) return index + 1;
@@ -1211,7 +1205,7 @@ function consumeControlString(value: string, start: number, allowBel: boolean): 
     return value.length;
 }
 
-function consumeEscape(value: string, start: number): number {
+export function consumeEscape(value: string, start: number): number {
     if (start + 1 >= value.length) return value.length;
     const next = value.charCodeAt(start + 1);
     if (next === 0x5b) return consumeCsi(value, start + 2);
@@ -1490,65 +1484,4 @@ export function renderEditorMetadataFormatSplit(
             .styled,
         right: renderTokens(tokens.slice(second + 1), values, uiTheme, config, shellMode).styled,
     };
-}
-
-/** Keep the first terminal cell of a sanitized value without adding escape codes. */
-function firstCell(value: string): string {
-    let result = "";
-    for (const character of value) {
-        const candidate = result + character;
-        if (visibleWidth(candidate) > 1) break;
-        result = candidate;
-    }
-    return result;
-}
-
-/**
- * Normalize a configured glyph to exactly one terminal cell.
- *
- * Returns undefined when the value cannot be used as a rail: control
- * sequences, empty strings, and wide characters all fail closed. Surrounding
- * whitespace is dropped so a padded value still selects its glyph instead of
- * degrading into an invisible blank rail cell.
- */
-export function normalizeRailGlyph(value: string | undefined): string | undefined {
-    if (typeof value !== "string") return undefined;
-    const sanitized = sanitizeEditorMetadataText(value).trim();
-    if (!sanitized) return undefined;
-    const glyph = firstCell(sanitized);
-    return visibleWidth(glyph) === 1 ? glyph : undefined;
-}
-
-/** The canonical owner glyph. */
-function canonicalEditorRail(config: ZentuiConfig): string | undefined {
-    return config.components.editor.rail;
-}
-
-function canonicalUserMessageRail(config: ZentuiConfig): string | undefined {
-    return config.components.userMessages.rail;
-}
-
-/**
- * The rail glyph of the Opencode editor frame.
- *
- * The canonical `components.editor.rail` choice wins; otherwise the shared
- * `icons.rail` stays the historical fallback. Frame provenance uses the same
- * glyph the Opencode frame renders, so ownership checks stay consistent.
- */
-export function resolveEditorFrameRailGlyph(config: ZentuiConfig): string {
-    const canonical = normalizeRailGlyph(canonicalEditorRail(config));
-    if (canonical) return canonical;
-    return config.icons.rail;
-}
-
-/**
- * The user-message rail glyph.
- *
- * The canonical `components.userMessages.rail` choice wins; otherwise the
- * shared `icons.rail` stays the historical fallback.
- */
-export function resolveUserMessageRailGlyph(config: ZentuiConfig): string {
-    const canonical = normalizeRailGlyph(canonicalUserMessageRail(config));
-    if (canonical) return canonical;
-    return config.icons.rail;
 }

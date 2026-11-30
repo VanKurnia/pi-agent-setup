@@ -12,10 +12,6 @@ export const EDITOR_ACCENT_STYLE = "blue";
 
 export const EDITOR_BORDER_STYLE = "bright-black";
 
-export const MAX_SAFE_SGR_PREFIX_CODE_UNITS = 96;
-
-export const MAX_SAFE_SGR_PREFIX_SEQUENCES = 4;
-
 export type SourceStyleFallback = {
     theme: ColorSpec;
     terminal: ColorSpec;
@@ -518,12 +514,6 @@ export const DEFAULT_ICONS: IconGlyphs = {
     os: "",
 };
 
-export const OS_PLATFORM_ICONS_NERD: Record<string, string> = {
-    darwin: "\uf179",
-    linux: "\uf17c",
-    win32: "\uf17a",
-};
-
 export function resolveConfiguredIcons(overrides: Partial<IconGlyphs> = {}): ResolvedIcons {
     const rail =
         typeof overrides.rail === "string" && overrides.rail.trim().length > 0
@@ -563,17 +553,6 @@ export type PathDisplayConfig = { mode: PathDisplayMode; depth: number };
 export type GitBranchMaxLength = "full" | number;
 
 export type GitBranchConfig = { maxLength: GitBranchMaxLength };
-
-export const OPENCODE_FORMAT_VARIABLES = [
-    "model",
-    "model_id",
-    "model_name",
-    "provider",
-    "thinking",
-    "sep",
-    "join_sep",
-    "separator",
-] as const;
 
 export type EditorComponentConfig = {
     colors?: ComponentColors<"editor">;

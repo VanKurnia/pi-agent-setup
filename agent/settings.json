@@ -20,6 +20,7 @@
     "+codemode"
   ],
   "lastChangelogVersion": "1.7.0",
+  "enableInstallTelemetry": false,
   "treeFilterMode": "user-only",
   "quietStartup": false,
   "terminal": {

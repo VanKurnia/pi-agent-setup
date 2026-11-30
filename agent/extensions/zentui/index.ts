@@ -612,7 +612,6 @@ export default function (pi: ExtensionAPI) {
                 if (sessionLifecycle.isCurrent(generation) && ownsStatusLine(ctx))
                     reconcileProjectRefresh(ctx, true);
             },
-            getThinkingLevel,
             getLiveContext: () => liveContext.get(),
             onDispose: () => clearFooterOwnership(ctx, token),
         });
@@ -708,12 +707,10 @@ export default function (pi: ExtensionAPI) {
         } catch {
             // Startup alone may supersede a stale registration from an earlier reload.
         }
-        {
-            try {
-                ui().removeSelectorBorderStyle();
-            } catch {
-                // Startup alone may supersede a stale registration from an earlier reload.
-            }
+        try {
+            ui().removeSelectorBorderStyle();
+        } catch {
+            // Startup alone may supersede a stale registration from an earlier reload.
         }
         uninstallStatusLine(ctx);
         if (effectiveEditorEnabled()) clearEditorOwnership();

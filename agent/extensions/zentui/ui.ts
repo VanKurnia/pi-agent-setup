@@ -34,6 +34,9 @@ import {
     type TUI,
 } from "@earendil-works/pi-tui";
 import {
+    consumeControlString,
+    consumeCsi,
+    consumeEscape,
     renderEditorMetadataFormatSplit,
     bashModeLabel,
     type EditorMetadataZones,
@@ -722,10 +725,6 @@ const C1_PM = "\x9e";
 
 const C1_APC = "\x9f";
 
-const CAN = 0x18;
-
-const SUB = 0x1a;
-
 type ControlBoundary =
     | { kind: "terminator"; index: number; length: number; safeOsc8Terminator: boolean }
     | { kind: "start"; index: number };
@@ -798,46 +797,6 @@ function incompleteOsc133PrefixLength(payload: string): number {
     if (/^[A-D]$/.test(payload[length] ?? "")) length += 1;
     if (payload[length] === ";") length += 1;
     return length;
-}
-
-function consumeCsi(value: string, start: number): number {
-    for (let index = start; index < value.length; index += 1) {
-        const code = value.charCodeAt(index);
-        if (code === CAN || code === SUB) return index + 1;
-        if (code >= 0x40 && code <= 0x7e) return index + 1;
-    }
-    return value.length;
-}
-
-function consumeControlString(value: string, start: number, allowBel: boolean): number {
-    for (let index = start; index < value.length; index += 1) {
-        const code = value.charCodeAt(index);
-        if (code === CAN || code === SUB) return index + 1;
-        if (allowBel && code === BEL.charCodeAt(0)) return index + 1;
-        if (code === C1_ST.charCodeAt(0)) return index + 1;
-        if (code === ESC.charCodeAt(0) && value[index + 1] === "\\") return index + 2;
-    }
-    return value.length;
-}
-
-function consumeEscape(value: string, start: number): number {
-    if (start + 1 >= value.length) return value.length;
-    const next = value[start + 1];
-    if (next === "[") return consumeCsi(value, start + 2);
-    if (next === "P" || next === "X" || next === "^" || next === "_") {
-        return consumeControlString(value, start + 2, false);
-    }
-
-    let index = start + 1;
-    while (index < value.length) {
-        const code = value.charCodeAt(index);
-        if (code >= 0x20 && code <= 0x2f) {
-            index += 1;
-            continue;
-        }
-        return code >= 0x30 && code <= 0x7e ? index + 1 : index;
-    }
-    return value.length;
 }
 
 function isSafeSgr(sequence: string): boolean {
@@ -1985,8 +1944,6 @@ function unwrapPolishedFrameOnly(
         unwrapped.push(prefix ? line.slice(prefix.length) : line);
     }
     return { editorLines: unwrapped, viewport };
-
-    return undefined;
 }
 
 function splitPolishedFrame(

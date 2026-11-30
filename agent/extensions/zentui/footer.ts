@@ -31,7 +31,6 @@ import {
     type GitReadResult,
     type CompiledCompactChunk,
     type CompactLayoutChunk,
-    type ContextUsageSnapshot,
 } from "./format.ts";
 import { visibleWidth } from "@earendil-works/pi-tui";
 
@@ -223,8 +222,6 @@ export function createProjectRefreshScheduler<T>(
     };
 }
 
-/** Find the nearest ancestor containing either a .git directory or worktree .git file. */
-/** Return only a current, still-present root produced for this exact cwd. */
 export type LiveContextOverride = {
     tokens: number;
 };
@@ -447,13 +444,9 @@ export function installFooter(
     hooks: {
         setRequestRender: (fn: (() => void) | undefined) => void;
         scheduleProjectRefresh: (ctx: ExtensionContext) => void;
-        getThinkingLevel?: () => string | undefined;
-        getFastMode?: () => string | undefined;
         getLiveContext?: () => LiveContextOverride | undefined;
-        getCustomVariables?: () => ReadonlyMap<string, string>;
         onDispose?: () => void;
         onProjectChanged?: () => void;
-        beforeRender?: () => void;
     },
 ): void {
     ctx.ui.setFooter((tui, theme, footerData) => {
@@ -471,13 +464,9 @@ export function installFooter(
                 hooks.onDispose?.();
             },
             invalidate() {},
-            render: function renderFooter(
-                width: number,
-                contextSnapshot?: ContextUsageSnapshot,
-                builtinSnapshots = new Map<string, string>(),
-            ): string[] {
+            render: function renderFooter(width: number): string[] {
                 if (width <= 0) return [""];
-                hooks.beforeRender?.();
+                const builtinSnapshots = new Map<string, string>();
                 const config = getConfig();
                 const footer = config.components.footer;
                 const compactFormat = compiledFooterFormat(
@@ -502,10 +491,9 @@ export function installFooter(
                     formattedCwd,
                 );
                 const needsSessionName = compactReferences.includes("session_name");
-                const sessionName =
-                    needsSessionName && !builtinSnapshots.has("session_name")
-                        ? sanitizeEditorMetadataText(ctx.sessionManager.getSessionName() ?? "")
-                        : "";
+                const sessionName = needsSessionName
+                    ? sanitizeEditorMetadataText(ctx.sessionManager.getSessionName() ?? "")
+                    : "";
                 const sessionNameLabel =
                     builtinSnapshots.get("session_name") ??
                     (sessionName
@@ -526,12 +514,9 @@ export function installFooter(
                 const needsContext =
                     compactReferences.includes("context") ||
                     (state.autoCompaction && compactReferences.includes("auto_compaction"));
-                // Reuse only within this render, including resolved unknown usage.
-                const context =
-                    contextSnapshot ??
-                    (needsContext
-                        ? resolveContextUsage(ctx, hooks.getLiveContext?.())
-                        : { percent: undefined, contextWindow: undefined });
+                const context = needsContext
+                    ? resolveContextUsage(ctx, hooks.getLiveContext?.())
+                    : { percent: undefined, contextWindow: undefined };
                 const { percent: contextPercent, contextWindow } = context;
                 const contextLabel = buildContextDisplayLabel({
                     percent: contextPercent,
