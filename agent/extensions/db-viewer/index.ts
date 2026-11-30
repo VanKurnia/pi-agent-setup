@@ -63,6 +63,22 @@ function toJson(value: unknown): JsonValue {
     return JSON.parse(JSON.stringify(value)) as JsonValue;
 }
 
+/** Shape a driver's rows into the result both query tools return. */
+function tabularResult(rows: Record<string, unknown>[], rawMaxRows: number | undefined) {
+    const maxRows = resolveMaxRows(rawMaxRows);
+    const total = rows.length;
+    const displayRows = total > maxRows ? rows.slice(0, maxRows) : rows;
+    const notice =
+        total > maxRows
+            ? `\n\n_…truncated to ${maxRows} of ${total} rows — narrow the query or raise maxRows._`
+            : "";
+    return {
+        content: [{ type: "text" as const, text: formatRowsToMarkdown(displayRows) + notice }],
+        structuredContent: { rowCount: total, rows: toJsonRows(displayRows) },
+        details: { rowsCount: total, rows: displayRows },
+    };
+}
+
 /** Error text listing the available connections for `driver`, for unresolved defaults. */
 function unknownConnectionError(driver: "sqlite" | "mysql"): string {
     const config = readDbConfig();
@@ -87,7 +103,8 @@ function unknownConnectionError(driver: "sqlite" | "mysql"): string {
  */
 function sqliteFile(rawPath: string, cwd: string, allowOutsideProject: boolean): string {
     if (rawPath === ":memory:") return rawPath;
-    const resolved = resolve(cwd, rawPath);
+    // Models prefix path arguments with `@`; core's own tools strip it (docs/extensions.md).
+    const resolved = resolve(cwd, rawPath.replace(/^@/, ""));
     if (!existsSync(resolved) || !statSync(resolved).isFile()) {
         throw new Error(`sqlite database not found: ${resolved}`);
     }
@@ -110,24 +127,20 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
     });
 
     pi.on("before_agent_start", async (event, ctx) => {
-        // Runs from pi.sendMessage(..., { triggerTurn: true }) carry messageType "custom"
-        // on pi >= 1.2.0; older runtimes omit the field, so treat absence as a user run.
-        if ("messageType" in event && event.messageType !== "user") return;
+        // A run started by pi.sendMessage(..., { triggerTurn: true }) is not a user prompt.
+        if (event.messageType !== "user") return;
         if (hasInjectedDbConnections) return;
-        const branch = (ctx?.sessionManager?.getBranch?.() || []) as Array<{
-            type?: string;
-            customType?: string;
-            message?: { customType?: string };
-        }>;
-        const alreadyInjected = branch.some((entry) => {
-            const msg = entry?.message ?? entry;
-            return msg?.customType === "db-viewer-connections";
-        });
+        const alreadyInjected = ctx.sessionManager
+            .getBranch()
+            .some(
+                (entry) =>
+                    entry.type === "custom_message" && entry.customType === "db-viewer-connections",
+            );
         if (alreadyInjected) {
             hasInjectedDbConnections = true;
             return;
         }
-        const cwd = ctx?.cwd ?? process.cwd();
+        const cwd = ctx.cwd;
         const config = readDbConfig();
         if (!config || (config.connections || []).length === 0) return;
         const sqlite = resolveClosestConnection(cwd, "sqlite");
@@ -205,11 +218,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                     details: {},
                 };
             }
-            const resolved = resolveConnectionValue(
-                params.dbPath,
-                ctx?.cwd ?? process.cwd(),
-                "sqlite",
-            );
+            const resolved = resolveConnectionValue(params.dbPath, ctx.cwd, "sqlite");
             if (!resolved) {
                 return {
                     content: [{ type: "text", text: unknownConnectionError("sqlite") }],
@@ -219,41 +228,25 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
             }
             const dbPath =
                 "passthrough" in resolved
-                    ? sqliteFile(resolved.passthrough, ctx?.cwd ?? process.cwd(), false)
-                    : sqliteFile(resolved.connection, ctx?.cwd ?? process.cwd(), true);
+                    ? sqliteFile(resolved.passthrough, ctx.cwd, false)
+                    : sqliteFile(resolved.connection, ctx.cwd, true);
 
             let db: DatabaseSync | null = null;
             try {
                 db = new DatabaseSync(dbPath);
                 db.exec("PRAGMA query_only = ON");
-                const statement = db.prepare(params.query);
-                const rows = statement.all();
-                const maxRows = resolveMaxRows(params.maxRows);
-                const total = rows.length;
-                const displayRows = total > maxRows ? rows.slice(0, maxRows) : rows;
-                const notice =
-                    total > maxRows
-                        ? `\n\n_…truncated to ${maxRows} of ${total} rows — narrow the query or raise maxRows._`
-                        : "";
-                const text =
-                    formatRowsToMarkdown(displayRows as Record<string, unknown>[]) + notice;
+                return tabularResult(db.prepare(params.query).all(), params.maxRows);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
                 return {
-                    content: [{ type: "text", text }],
-                    structuredContent: { rowCount: total, rows: toJsonRows(displayRows) },
-                    details: { rowsCount: total, rows: displayRows },
-                };
-            } catch (error: any) {
-                return {
-                    content: [{ type: "text", text: `SQLite Error: ${error.message}` }],
+                    content: [{ type: "text", text: `SQLite Error: ${message}` }],
                     isError: true,
                     details: {},
                 };
             } finally {
-                if (db) {
-                    try {
-                        db.close();
-                    } catch (e) {}
-                }
+                try {
+                    db?.close();
+                } catch {}
             }
         },
         renderResult(result, options, _theme, context) {
@@ -301,11 +294,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                     details: {},
                 };
             }
-            const resolved = resolveConnectionValue(
-                params.connectionString,
-                ctx?.cwd ?? process.cwd(),
-                "mysql",
-            );
+            const resolved = resolveConnectionValue(params.connectionString, ctx.cwd, "mysql");
             if (!resolved) {
                 return {
                     content: [{ type: "text", text: unknownConnectionError("mysql") }],
@@ -338,32 +327,18 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 await connection.execute("SET SESSION TRANSACTION READ ONLY");
                 const [rows] = await connection.execute(params.query);
                 const rowsArray = Array.isArray(rows) ? rows : [rows];
-                const maxRows = resolveMaxRows(params.maxRows);
-                const total = rowsArray.length;
-                const displayRows = total > maxRows ? rowsArray.slice(0, maxRows) : rowsArray;
-                const notice =
-                    total > maxRows
-                        ? `\n\n_…truncated to ${maxRows} of ${total} rows — narrow the query or raise maxRows._`
-                        : "";
-                const text =
-                    formatRowsToMarkdown(displayRows as Record<string, unknown>[]) + notice;
+                return tabularResult(rowsArray as Record<string, unknown>[], params.maxRows);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
                 return {
-                    content: [{ type: "text", text }],
-                    structuredContent: { rowCount: total, rows: toJsonRows(displayRows) },
-                    details: { rowsCount: total, rows: displayRows },
-                };
-            } catch (error: any) {
-                return {
-                    content: [{ type: "text", text: `MySQL Error: ${error.message}` }],
+                    content: [{ type: "text", text: `MySQL Error: ${message}` }],
                     isError: true,
                     details: {},
                 };
             } finally {
-                if (connection) {
-                    try {
-                        await connection.end();
-                    } catch (e) {}
-                }
+                try {
+                    await connection?.end();
+                } catch {}
             }
         },
         renderResult(result, options, _theme, context) {
@@ -414,11 +389,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
             }),
         }),
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
-            const status = await getDbStatus(
-                ctx?.cwd ?? process.cwd(),
-                params.driver,
-                getMysqlCreateConnection,
-            );
+            const status = await getDbStatus(ctx.cwd, params.driver, getMysqlCreateConnection);
             const structuredContent = toJson({
                 cwd: status.cwd,
                 matches: status.matches,
@@ -491,8 +462,8 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
         }),
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             // 1. Validate params + normalize directory.
-            const name = (params.name ?? "").trim();
-            const connection = (params.connection ?? "").trim();
+            const name = params.name.trim();
+            const connection = params.connection.trim();
             const driver = params.driver;
             const fail = (text: string, result: Record<string, unknown>) => ({
                 content: [{ type: "text" as const, text }],
@@ -501,15 +472,13 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 details: { saved: false, name },
             });
             if (!name) return fail("Name must not be empty.", { saved: false, name });
-            if (driver !== "sqlite" && driver !== "mysql")
-                return fail("Driver must be sqlite or mysql.", { saved: false, name });
             if (!connection) return fail("Connection must not be empty.", { saved: false, name });
             if (params.directory !== undefined && params.directory.trim() === "")
                 return fail("Directory must not be empty; omit to use cwd.", {
                     saved: false,
                     name,
                 });
-            const directory = resolve(params.directory ?? ctx?.cwd ?? process.cwd());
+            const directory = resolve(params.directory ?? ctx.cwd);
             // 2. Read config (missing file starts empty; written on successful save).
             const existing = readDbConfig();
             const config = existing ?? { connections: [] };
@@ -622,11 +591,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 ctx.ui.notify("Usage: /db-status [sqlite|mysql]", "error");
                 return;
             }
-            const status = await getDbStatus(
-                ctx.cwd ?? process.cwd(),
-                driver,
-                getMysqlCreateConnection,
-            );
+            const status = await getDbStatus(ctx.cwd, driver, getMysqlCreateConnection);
             ctx.ui.notify(status.text, "info");
         },
     });
