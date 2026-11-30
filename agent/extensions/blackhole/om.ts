@@ -14,7 +14,7 @@ import {
 } from "node:fs";
 import { join, resolve } from "node:path";
 import { Box, Container, MouseRegion, Text, type Component } from "@earendil-works/pi-tui";
-import { type AssistantMessageEventStream, uuidv7 } from "@earendil-works/pi-ai";
+import { type AssistantMessage, contentText, uuidv7 } from "@earendil-works/pi-ai";
 import {
     type EntryRenderer,
     estimateTokens,
@@ -431,37 +431,28 @@ export function notifyWorkerAction(
 }
 
 /**
- * Consume one background-worker stream under the failure guard: a failed or hung
- * stream pauses that worker instead of retrying it every turn. Returns the parsed
- * bullets, or undefined when the worker was paused.
+ * Run one background-worker call under the failure guard: a failed or hung call pauses
+ * that worker instead of retrying it every turn. Returns the parsed bullets, or
+ * undefined when the worker was paused.
  */
-async function runWorkerStream(
+async function runWorkerCall(
     pi: ExtensionAPI,
     config: BlackholeConfig,
     name: "observer" | "reflector",
-    stream: AssistantMessageEventStream,
+    call: () => Promise<AssistantMessage>,
 ): Promise<string[] | undefined> {
-    let response = "";
     try {
-        response = await withTimeout(async () => {
-            let acc = "";
-            for await (const chunk of stream) {
-                if (chunk && chunk.type === "text_delta" && typeof chunk.delta === "string") {
-                    acc += chunk.delta;
-                }
-            }
-            return acc;
-        }, WORKER_TIMEOUT_MS);
+        const message = await withTimeout(call, WORKER_TIMEOUT_MS);
         clearWorkerCooldown(name);
+        return contentText(message.content)
+            .split("\n")
+            .map((line) => line.trim().replace(/^[*-]\s*/, ""))
+            .filter((line) => line.length > 10);
     } catch (err) {
         markWorkerFailure(name);
         notifyWorkerFailure(pi, config, name, err);
         return undefined;
     }
-    return response
-        .split("\n")
-        .map((line) => line.trim().replace(/^[*-]\s*/, ""))
-        .filter((line) => line.length > 10);
 }
 
 async function runReflectorWorker(
@@ -487,11 +478,11 @@ async function runReflectorWorker(
     const model = ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
     if (!model) return;
 
-    const stream = ctx.modelRegistry.streamSimple(model, {
-        messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-    });
-
-    const lines = await runWorkerStream(pi, config, "reflector", stream);
+    const lines = await runWorkerCall(pi, config, "reflector", () =>
+        ctx.modelRegistry.complete(model, {
+            messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+        }),
+    );
     if (!lines) return;
 
     const newReflections: PendingReflection[] = [];
@@ -607,11 +598,13 @@ export async function runBackgroundConsolidation(
                         ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
 
                     if (model) {
-                        const stream = ctx.modelRegistry.streamSimple(model, {
-                            messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
-                        });
-
-                        const lines = await runWorkerStream(pi, config, "observer", stream);
+                        const lines = await runWorkerCall(pi, config, "observer", () =>
+                            ctx.modelRegistry.complete(model, {
+                                messages: [
+                                    { role: "user", content: prompt, timestamp: Date.now() },
+                                ],
+                            }),
+                        );
                         if (!lines) return;
 
                         const newObservations: PendingObservation[] = [];

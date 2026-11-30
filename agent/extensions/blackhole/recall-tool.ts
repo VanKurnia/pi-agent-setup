@@ -1,11 +1,10 @@
 import {
-    buildSessionProjection,
-    parseSessionEntries,
     type AgentToolResult,
     type ExtensionContext,
-    type SessionEntry,
+    SessionManager,
 } from "@earendil-works/pi-coding-agent";
-import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { contentText, type TextContent } from "@earendil-works/pi-ai";
+import { closeSync, openSync, readSync } from "node:fs";
 import { getExtensionApi, getParentLinkGlobal } from "../shared/cross-extension-api.js";
 import { truncateChars } from "../shared/text-format.ts";
 import type { SubagentParentLink, SubagentsApi } from "../subagents/src/core.ts";
@@ -23,10 +22,9 @@ function safeRegex(query: string): RegExp {
     }
 }
 
-/** Read and parse only the first line of a JSONL session file. Undefined on any
- * failure (missing file, short read, unparseable line). Session headers are one
- * short line, well under the chunk; a longer first line reads as unparseable. */
-function readJsonFirstLine(filePath: string): Record<string, unknown> | undefined {
+/** Parent transcript the given child session file records, or undefined when the file has
+ * no usable header. Reads one chunk: a transcript can reach hundreds of MB. */
+function readParentSessionPath(filePath: string): string | undefined {
     let fd: number | undefined;
     try {
         fd = openSync(filePath, "r");
@@ -34,9 +32,12 @@ function readJsonFirstLine(filePath: string): Record<string, unknown> | undefine
         const bytes = readSync(fd, chunk, 0, chunk.length, 0);
         const line = chunk.toString("utf8", 0, bytes).split("\n")[0] ?? "";
         if (line.trim() === "") return undefined;
-        const parsed: unknown = JSON.parse(line);
-        if (typeof parsed !== "object" || parsed === null) return undefined;
-        return parsed as Record<string, unknown>;
+        const header: unknown = JSON.parse(line);
+        if (typeof header !== "object" || header === null) return undefined;
+        if (!("parentSession" in header) || typeof header.parentSession !== "string") {
+            return undefined;
+        }
+        return header.parentSession || undefined;
     } catch {
         return undefined;
     } finally {
@@ -50,32 +51,35 @@ function readJsonFirstLine(filePath: string): Record<string, unknown> | undefine
     }
 }
 
-/** Parent-file projection for out-of-process recall: the core parser skips a torn last
- * line (a concurrently-growing parent may end mid-line), header lines are dropped, and an
- * undefined leaf keeps the full linear history. Undefined unless it yields a message. */
-function readFileSessionMessages(
-    filePath: string,
-): Array<{ role?: string; content?: unknown }> | undefined {
-    let content: string;
-    try {
-        content = readFileSync(filePath, "utf8");
-    } catch {
-        return undefined;
-    }
-    const entries = parseSessionEntries(content).filter(
-        (entry): entry is SessionEntry => entry.type !== "session",
-    );
-    if (entries.length === 0) return undefined;
-    const byId = new Map(entries.map((entry) => [entry.id, entry]));
-    const projection = buildSessionProjection(entries, undefined, byId).messages;
-    return projection.length > 0 ? projection : undefined;
-}
-
 interface DrillWindow {
     selector: string;
     offset: number;
     limit?: number;
     full: boolean;
+}
+
+/** Parent transcript an out-of-process child reads, plus the ids its store and paths are keyed on. */
+interface ParentTranscript {
+    messages: Array<{ role?: string; content?: unknown }>;
+    sessionId: string;
+    cwd: string;
+}
+
+/** Parent transcript the child's own session header names, or undefined when no readable one
+ * is recorded. An out-of-process child (herdr pi-bolt) has no live manager to ask. */
+function readParentTranscript(ctx: ExtensionContext): ParentTranscript | undefined {
+    const ownFile = ctx.sessionManager.getSessionFile();
+    const parentFile = ownFile ? readParentSessionPath(ownFile) : undefined;
+    if (!parentFile) return undefined;
+    try {
+        const parent = SessionManager.open(parentFile);
+        const header = parent.getHeader();
+        const messages = parent.buildSessionProjection().messages;
+        if (!header || messages.length === 0) return undefined;
+        return { messages, sessionId: header.id, cwd: header.cwd || ctx.cwd };
+    } catch {
+        return undefined;
+    }
 }
 
 /**
@@ -125,17 +129,12 @@ export async function runRecallTool(
     ctx: ExtensionContext,
 ): Promise<AgentToolResult<undefined>> {
     const maxChars = loadBlackholeConfig().recallResponseMaxChars || 4000;
-    // Recall target: own session by default; delegating parent on
-    // source:"parent". The child->parent link is registered by the
-    // subagent dispatcher per run and cleared on dispose — parent reads
-    // are always explicit and mutate neither session.
+    // Parent reads are explicit and mutate neither session.
     const childSessionId = ctx.sessionManager.getSessionId();
     let targetManager: ExtensionContext["sessionManager"] = ctx.sessionManager;
     let omSessionId = childSessionId;
-    let readCwd: string = ctx.cwd;
-    // Assigned by the file-based parent fallback when the link is absent,
-    // otherwise by the shared pipeline below.
-    let messages: Array<{ role?: string; content?: unknown }> | undefined;
+    let readCwd = ctx.cwd;
+    let fileMessages: Array<{ role?: string; content?: unknown }> | undefined;
     if (params.source === "parent") {
         const api = getExtensionApi<SubagentsApi>("subagents");
         // Registry first; globalThis fallback covers loader module
@@ -144,32 +143,13 @@ export async function runRecallTool(
         const link =
             api?.resolveParentLink(childSessionId) ??
             getParentLinkGlobal<SubagentParentLink>(childSessionId);
-        if (!link?.parentSessionManager) {
-            // Out-of-process child (herdr pi-bolt): no live manager is
-            // reachable, but the child's own session header records the
-            // parent file. Resolve everything the pipeline below needs
-            // (messages, omSessionId, readCwd) from disk — both paths come
-            // from pi-written headers, never user input, and every failure
-            // falls through to the existing error return.
-            const ownFile = ctx.sessionManager.getSessionFile();
-            if (typeof ownFile === "string" && ownFile.length > 0) {
-                const parentFile = readJsonFirstLine(ownFile)?.parentSession;
-                if (typeof parentFile === "string" && parentFile.length > 0) {
-                    const parentHeader = readJsonFirstLine(parentFile);
-                    if (parentHeader?.type === "session" && typeof parentHeader.id === "string") {
-                        const parentMessages = readFileSessionMessages(parentFile);
-                        if (parentMessages) {
-                            messages = parentMessages;
-                            omSessionId = parentHeader.id;
-                            readCwd =
-                                typeof parentHeader.cwd === "string" && parentHeader.cwd.length > 0
-                                    ? parentHeader.cwd
-                                    : ctx.cwd;
-                        }
-                    }
-                }
-            }
-            if (messages === undefined) {
+        if (link?.parentSessionManager) {
+            targetManager = link.parentSessionManager;
+            omSessionId = link.parentSessionId;
+            readCwd = link.parentCwd || ctx.cwd;
+        } else {
+            const parent = readParentTranscript(ctx);
+            if (!parent) {
                 return {
                     content: [
                         {
@@ -182,25 +162,19 @@ export async function runRecallTool(
                     details: undefined,
                 };
             }
-        } else {
-            targetManager = link.parentSessionManager;
-            omSessionId = link.parentSessionId;
-            readCwd = link.parentCwd || ctx.cwd;
+            fileMessages = parent.messages;
+            omSessionId = parent.sessionId;
+            readCwd = parent.cwd;
         }
     }
-    if (messages === undefined) {
-        messages = (
-            params.scope === "all"
-                ? targetManager
-                      .getEntries()
-                      .filter((entry) => entry.type === "message")
-                      .map((entry) => entry.message)
-                : targetManager.buildSessionProjection().messages
-        ) as Array<{
-            role?: string;
-            content?: unknown;
-        }>;
-    }
+    const messages: Array<{ role?: string; content?: unknown }> =
+        fileMessages ??
+        (params.scope === "all"
+            ? targetManager
+                  .getEntries()
+                  .filter((entry) => entry.type === "message")
+                  .map((entry) => entry.message)
+            : targetManager.buildSessionProjection().messages);
     const query = (params.query || "").trim();
 
     // 1. Hex Memory ID lookup (12-char hex)
@@ -240,9 +214,7 @@ export async function runRecallTool(
         }
         const continueHint = `#${idx}:${drill.selector}`;
         if (drill.selector.startsWith("text")) {
-            const body = Array.isArray(msg.content)
-                ? msg.content.map((c) => (c as { text?: string })?.text || "").join("\n")
-                : String(msg.content || "");
+            const body = contentText(msg.content as string | readonly TextContent[]);
             return {
                 content: [
                     {

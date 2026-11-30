@@ -35,6 +35,10 @@
   "doubleEscapeAction": "tree",
   "fullscreenExitOutput": "transcript",
   "hideThinkingBlock": false,
+  "enableSkillCommands": true,
+  "markdown": {
+    "mermaid": "streaming"
+  },
   "notices": {
     "cacheMisses": true,
     "cacheWarming": true,

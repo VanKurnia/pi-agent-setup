@@ -211,7 +211,7 @@ export default function (pi: ExtensionAPI): void {
         }
     });
 
-    // ── 3. Commands ──
+    // ── 4. Commands ──
     pi.registerCommand("blackhole-prune", {
         description: "Prune orphaned blackhole store files",
         handler: async (_args, ctx) => {
@@ -248,7 +248,7 @@ export default function (pi: ExtensionAPI): void {
         },
     });
 
-    // ── 4. Unified Recall Tool ──
+    // ── 5. Unified Recall Tool ──
     pi.registerTool({
         name: "recall",
         label: "Recall",

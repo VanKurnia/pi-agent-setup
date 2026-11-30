@@ -5,6 +5,7 @@ import {
     estimateTokens,
     type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
+import { contentText, type TextContent } from "@earendil-works/pi-ai";
 import { truncateChars } from "../shared/text-format.ts";
 
 /** One message as the summary reads it; the cross-extension seam accepts plain objects. */
@@ -81,11 +82,7 @@ function buildTranscriptExcerpt(messages: SummaryMessage[]): string[] {
     for (let i = messages.length - 1; i >= 0 && used < EXCERPT_MAX_CHARS; i--) {
         const msg = messages[i];
         if (msg?.role !== "user" && msg?.role !== "assistant") continue;
-        const text = (
-            Array.isArray(msg.content)
-                ? msg.content.map((c) => (c as { text?: string })?.text || "").join(" ")
-                : String(msg.content || "")
-        )
+        const text = contentText((msg.content ?? "") as string | readonly TextContent[], " ")
             .replace(/\s+/g, " ")
             .trim();
         if (text.length < 20) continue;
