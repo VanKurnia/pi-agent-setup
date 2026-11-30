@@ -489,14 +489,8 @@ export type IconGlyphs = {
     ahead: string;
     behind: string;
     diverged: string;
-    conflicted: string;
-    untracked: string;
     stashed: string;
     modified: string;
-    staged: string;
-    renamed: string;
-    deleted: string;
-    typechanged: string;
     cacheHit: string;
     editorPrompt: string;
     rail: string;
@@ -514,14 +508,8 @@ export const DEFAULT_ICONS: IconGlyphs = {
     ahead: "↑",
     behind: "↓",
     diverged: "⇕",
-    conflicted: "=",
-    untracked: "?",
     stashed: "$",
     modified: "!",
-    staged: "+",
-    renamed: "»",
-    deleted: "✘",
-    typechanged: "T",
     cacheHit: "󰆼",
     editorPrompt: "",
     rail: "│",

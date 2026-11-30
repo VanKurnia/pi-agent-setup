@@ -568,23 +568,14 @@ export function installFooter(
                     componentColor(config, "footer", "separator"),
                     separatorText[config.components.footer.styles.starship.separator],
                 );
-                const allStatus = [
-                    state.conflicted > 0 ? config.icons.conflicted : "",
-                    state.deleted > 0 ? config.icons.deleted : "",
-                    state.renamed > 0 ? config.icons.renamed : "",
-                    state.modified > 0 ? config.icons.modified : "",
-                    state.typechanged > 0 ? config.icons.typechanged : "",
-                    state.staged > 0 ? config.icons.staged : "",
-                    state.untracked > 0 ? config.icons.untracked : "",
-                ].join("");
                 const aheadBehind = (() => {
                     if (state.ahead > 0 && state.behind > 0) return config.icons.diverged;
                     if (state.ahead > 0) return config.icons.ahead;
                     if (state.behind > 0) return config.icons.behind;
                     return "";
                 })();
-                const statusBlock =
-                    allStatus || aheadBehind ? gitStatusColor(`[${allStatus}${aheadBehind}]`) : "";
+                // The dirty-worktree icons are off: only divergence from upstream renders.
+                const statusBlock = aheadBehind ? gitStatusColor(`[${aheadBehind}]`) : "";
                 const renderBuiltInVariable = (name: string): string => {
                     const canonical = FOOTER_FORMAT_ALIASES[name] ?? name;
                     switch (canonical) {
