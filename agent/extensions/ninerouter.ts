@@ -1,31 +1,18 @@
 /**
- * ninerouter — minimal native 9router web-tools extension.
+ * ninerouter — 9router's two web tools: POST {baseUrl}/v1/search and
+ * POST {baseUrl}/v1/web/fetch. Routes are discovered lazily from
+ * GET {baseUrl}/v1/models/web and cached per router identity; an explicit
+ * `route` or a configured default wins even when discovery is unavailable.
  *
- * Keeps ONLY the two model-facing tools from the old `pi-9router-ext` npm
- * package, with zero startup cost:
- *   - `ninerouter_web_search`  → POST {baseUrl}/v1/search
- *   - `ninerouter_web_fetch`   → POST {baseUrl}/v1/web/fetch
- *
- * Deliberately dropped (see git history / npm package for reference):
- * model/provider discovery + registration, combos browsing, reasoning toggles,
- * /9router-* commands, ninerouter_status tool, session hooks, disk caches.
- *
- * Config: `<agentDir>/9router-config.json` (same file the npm package used):
- * ```json
- * { "baseUrl": "http://localhost:20128", "apiKey": "sk-...",
- *   "webSearchRoute": "optional-default", "webFetchRoute": "optional-default" }
- * ```
- * Env overrides: NINE_ROUTER_BASE_URL, NINE_ROUTER_API_KEY,
- * NINE_ROUTER_WEB_SEARCH_ROUTE, NINE_ROUTER_WEB_FETCH_ROUTE.
- *
- * Web routes are resolved lazily per tool call via GET {baseUrl}/v1/models/web
- * (cached in memory); an explicit `route` param or configured default always
- * wins, so the tools keep working even when route discovery fails.
+ * Config: `<agentDir>/ext-config/9router-config.json` (`baseUrl`, `apiKey`,
+ * `webSearchRoute`, `webFetchRoute`), each overridable through
+ * NINE_ROUTER_BASE_URL, NINE_ROUTER_API_KEY, NINE_ROUTER_WEB_SEARCH_ROUTE and
+ * NINE_ROUTER_WEB_FETCH_ROUTE.
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { existsSync, readFileSync, statSync } from "node:fs";
 import { extConfigPath } from "./shared/ext-config.ts";
+import { safeReadText } from "./shared/safe-read.ts";
 import { truncateChars } from "./shared/text-format.ts";
 
 // ---------------------------------------------------------------------------
@@ -46,73 +33,36 @@ const MAX_SEARCH_RESULTS = 20;
 const DEFAULT_FETCH_CHARACTERS = 12000;
 const MAX_FETCH_CHARACTERS = 50000;
 
-function normalizeBaseUrl(url: string): string {
-    return url.replace(/\/$/, "");
-}
-
 function cleanString(value: unknown): string | undefined {
     if (typeof value !== "string") return undefined;
     const trimmed = value.trim();
     return trimmed ? trimmed : undefined;
 }
 
-// mtime-keyed read-through cache for the JSON config file (mirrors
-// shared/db.ts read-through shape). Env overrides are applied per call in
-// loadConfig() so env changes are never stale; file re-reads happen only
-// when the underlying path or mtimeMs changes. Per-call `route` params
-// bypass this cache in resolveRoute() (explicit route always wins).
-let _cachedConfigFile: Partial<Record<string, unknown>> | null = null;
-let _cachedConfigPath: string | null = null;
-let _cachedConfigMtimeMs = -1;
+type ConfigFile = Partial<Record<string, unknown>>;
 
-function loadConfigFile(): Partial<Record<string, unknown>> {
-    const configPath = extConfigPath("9router-config.json");
-    let found: string | null = null;
+/** Hand-edited user file: a missing or malformed one falls through to env/defaults. */
+function readConfigFile(): ConfigFile {
+    const text = safeReadText(extConfigPath("9router-config.json"));
+    if (!text) return {};
     try {
-        if (existsSync(configPath)) found = configPath;
+        const parsed: unknown = JSON.parse(text);
+        return typeof parsed === "object" && parsed !== null ? (parsed as ConfigFile) : {};
     } catch {
-        // fall through to env/defaults
-    }
-    if (!found) {
-        _cachedConfigFile = {};
-        _cachedConfigPath = null;
-        _cachedConfigMtimeMs = -1;
         return {};
     }
-    let mtimeMs = -1;
-    try {
-        mtimeMs = statSync(found).mtimeMs;
-    } catch {
-        // If stat fails, fall through to a fresh read attempt.
-    }
-    if (
-        _cachedConfigFile !== null &&
-        _cachedConfigPath === found &&
-        _cachedConfigMtimeMs === mtimeMs
-    ) {
-        return _cachedConfigFile;
-    }
-    let parsed: Partial<Record<string, unknown>> = {};
-    try {
-        parsed = JSON.parse(readFileSync(found, "utf8")) as Record<string, unknown>;
-    } catch {
-        // Ignore malformed config; fall through to env/defaults.
-        parsed = {};
-    }
-    _cachedConfigFile = parsed;
-    _cachedConfigPath = found;
-    _cachedConfigMtimeMs = mtimeMs;
-    return parsed;
 }
 
 function loadConfig(): NinerouterConfig {
-    const file = loadConfigFile();
+    const file = readConfigFile();
 
     const env = process.env;
     return {
-        baseUrl: normalizeBaseUrl(
-            cleanString(env.NINE_ROUTER_BASE_URL) ?? cleanString(file.baseUrl) ?? DEFAULT_BASE_URL,
-        ),
+        baseUrl: (
+            cleanString(env.NINE_ROUTER_BASE_URL) ??
+            cleanString(file.baseUrl) ??
+            DEFAULT_BASE_URL
+        ).replace(/\/$/, ""),
         apiKey: cleanString(env.NINE_ROUTER_API_KEY) ?? cleanString(file.apiKey),
         webSearchRoute:
             cleanString(env.NINE_ROUTER_WEB_SEARCH_ROUTE) ?? cleanString(file.webSearchRoute),
@@ -134,59 +84,29 @@ function authHeaders(config: NinerouterConfig): Record<string, string> {
     return headers;
 }
 
-function withTimeout(signal: AbortSignal | undefined, timeoutMs: number) {
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    const timer = setTimeout(abort, timeoutMs);
-    timer.unref?.();
-    if (signal?.aborted) {
-        abort();
-    } else {
-        signal?.addEventListener("abort", abort, { once: true });
-    }
-    return {
-        signal: controller.signal,
-        cleanup() {
-            clearTimeout(timer);
-            signal?.removeEventListener("abort", abort);
-        },
-    };
-}
-
 async function fetchJson(
     url: string,
     init: RequestInit,
     signal: AbortSignal | undefined,
 ): Promise<unknown> {
-    const timeout = withTimeout(signal, REQUEST_TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+    const response = await fetch(url, {
+        ...init,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    const text = await response.text();
+    let payload: unknown;
     try {
-        const response = await fetch(url, { ...init, signal: timeout.signal });
-        const text = await response.text();
-        let payload: unknown;
-        try {
-            payload = JSON.parse(text);
-        } catch {
-            payload = { text };
-        }
-        if (!response.ok) {
-            throw new Error(
-                `9router ${url} → ${response.status}: ${JSON.stringify(payload).slice(0, 500)}`,
-            );
-        }
-        return payload;
-    } finally {
-        timeout.cleanup();
+        payload = JSON.parse(text);
+    } catch {
+        payload = { text };
     }
-}
-
-function clampNumber(
-    value: number | undefined,
-    fallback: number,
-    min: number,
-    max: number,
-): number {
-    if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-    return Math.max(min, Math.min(max, Math.floor(value)));
+    if (!response.ok) {
+        throw new Error(
+            `9router ${url} → ${response.status}: ${JSON.stringify(payload).slice(0, 500)}`,
+        );
+    }
+    return payload;
 }
 
 function errorText(err: unknown): string {
@@ -224,22 +144,16 @@ export async function getRoutes(
         const routes = Array.isArray(payload.data)
             ? payload.data.filter((r) => r?.kind === "webSearch" || r?.kind === "webFetch")
             : [];
-        if (routes.length > 0) {
-            cachedRoutes = routes;
-            cachedFor = identity;
-        }
-        if (routes.length > 0) return routes;
-        // An empty discovery is an answer for *this* identity only; another
-        // router's cached ids would be served as if they were ours.
-        return reusable ? cachedRoutes : [];
+        if (routes.length === 0) return [];
+        cachedRoutes = routes;
+        cachedFor = identity;
+        return routes;
     } catch (err) {
-        // Discovery failed (network/auth) — fall back to cached routes for the same
-        // identity, but say so: otherwise callers misread this as "no route configured".
         console.warn(
-            `[ninerouter] Route discovery failed: ${(err as Error)?.message ?? String(err)}; ` +
+            `[ninerouter] Route discovery failed: ${errorText(err)}; ` +
                 `${reusable ? "using cached routes." : "no cached routes for this router."}`,
         );
-        return reusable ? cachedRoutes : [];
+        return [];
     }
 }
 
@@ -249,17 +163,11 @@ export function __resetRouteCacheForTests(): void {
     cachedFor = "";
 }
 
-/** Strip combo-unaware `/search` / `/fetch` suffixes (matches npm package).
- * Limitation: when discovery is unavailable (routes empty), a combo-owned
- * route keeps its suffix-stripped form — the ownership guard below cannot
- * fire without discovery data. Failure is loud (API rejects the model id).
- */
-function toApiModel(route: string, kind: WebKind, routes: WebRoute[]): string {
-    const discovered = routes.find((r) => r.id === route && r.kind === kind);
-    if (discovered?.owned_by === "combo") return route;
-    if (kind === "webSearch" && route.endsWith("/search")) return route.slice(0, -"/search".length);
-    if (kind === "webFetch" && route.endsWith("/fetch")) return route.slice(0, -"/fetch".length);
-    return route;
+/** 9router addresses a combo by its full id, every other route by the plain model id. */
+function toApiModel(id: string, kind: WebKind, discovered: WebRoute | undefined): string {
+    if (discovered?.owned_by === "combo") return id;
+    const suffix = kind === "webSearch" ? "/search" : "/fetch";
+    return id.endsWith(suffix) ? id.slice(0, -suffix.length) : id;
 }
 
 function resolveRoute(
@@ -269,23 +177,26 @@ function resolveRoute(
     kind: WebKind,
 ): { route: string; apiModel: string } | undefined {
     const explicit = paramRoute?.trim();
-    if (explicit) return { route: explicit, apiModel: toApiModel(explicit, kind, routes) };
+    if (explicit) {
+        const known = routes.find((r) => r.id === explicit && r.kind === kind);
+        return { route: explicit, apiModel: toApiModel(explicit, kind, known) };
+    }
     const preferred = defaultRoute?.trim();
     if (preferred) {
         const known = routes.find((r) => r.id === preferred && r.kind === kind);
-        if (known) return { route: known.id, apiModel: toApiModel(known.id, kind, routes) };
-        // Configured default unknown (or discovery failed) — try it as-is when
-        // there is nothing discovered, otherwise fall back to first discovered.
+        if (known) return { route: known.id, apiModel: toApiModel(known.id, kind, known) };
+        // An unknown default still gets a try when nothing was discovered, so
+        // the tools work against a 9router whose discovery is unavailable.
         const first = routes.find((r) => r.kind === kind);
-        if (first) return { route: first.id, apiModel: toApiModel(first.id, kind, routes) };
-        return { route: preferred, apiModel: toApiModel(preferred, kind, routes) };
+        if (first) return { route: first.id, apiModel: toApiModel(first.id, kind, first) };
+        return { route: preferred, apiModel: toApiModel(preferred, kind, undefined) };
     }
     const first = routes.find((r) => r.kind === kind);
-    return first ? { route: first.id, apiModel: toApiModel(first.id, kind, routes) } : undefined;
+    return first ? { route: first.id, apiModel: toApiModel(first.id, kind, first) } : undefined;
 }
 
 // ---------------------------------------------------------------------------
-// Response formatting (same shape as the npm package)
+// Response formatting
 // ---------------------------------------------------------------------------
 
 function formatSearchResponse(query: string, route: string, payload: unknown): string {
@@ -371,7 +282,28 @@ interface FetchParams {
 }
 
 const NO_ROUTE_HINT =
-    "No 9router web route is configured or discovered. Add a web provider/combo in 9router, then set webSearchRoute/webFetchRoute in <agentDir>/9router-config.json (or pass route explicitly).";
+    "No 9router web route is configured or discovered. Add a web provider/combo in 9router, then set webSearchRoute/webFetchRoute in <agentDir>/ext-config/9router-config.json (or pass route explicitly).";
+
+function noRouteResult() {
+    return {
+        content: [{ type: "text" as const, text: NO_ROUTE_HINT }],
+        isError: true,
+        details: { ok: false },
+    };
+}
+
+function failureResult(
+    label: string,
+    error: unknown,
+    route: string,
+    request: Record<string, unknown>,
+) {
+    return {
+        content: [{ type: "text" as const, text: `9router ${label} failed: ${errorText(error)}` }],
+        isError: true,
+        details: { ok: false, route, request },
+    };
+}
 
 export default function ninerouter(pi: ExtensionAPI) {
     pi.registerTool({
@@ -457,13 +389,7 @@ export default function ninerouter(pi: ExtensionAPI) {
             const config = loadConfig();
             const routes = await getRoutes(config, signal);
             const resolved = resolveRoute(params.route, config.webSearchRoute, routes, "webSearch");
-            if (!resolved) {
-                return {
-                    content: [{ type: "text", text: NO_ROUTE_HINT }],
-                    isError: true,
-                    details: { ok: false },
-                };
-            }
+            if (!resolved) return noRouteResult();
             onUpdate?.({
                 content: [
                     { type: "text", text: `Searching via 9router route ${resolved.route}...` },
@@ -473,12 +399,7 @@ export default function ninerouter(pi: ExtensionAPI) {
             const body: Record<string, unknown> = {
                 model: resolved.apiModel,
                 query: params.query,
-                max_results: clampNumber(
-                    params.max_results,
-                    DEFAULT_SEARCH_RESULTS,
-                    1,
-                    MAX_SEARCH_RESULTS,
-                ),
+                max_results: params.max_results ?? DEFAULT_SEARCH_RESULTS,
             };
             for (const key of [
                 "search_type",
@@ -512,13 +433,7 @@ export default function ninerouter(pi: ExtensionAPI) {
                     details: { ok: true, route: resolved.route, request: body, response: payload },
                 };
             } catch (err) {
-                return {
-                    content: [
-                        { type: "text", text: `9router web search failed: ${errorText(err)}` },
-                    ],
-                    isError: true,
-                    details: { ok: false, route: resolved.route, request: body },
-                };
+                return failureResult("web search", err, resolved.route, body);
             }
         },
     });
@@ -561,25 +476,14 @@ export default function ninerouter(pi: ExtensionAPI) {
             const config = loadConfig();
             const routes = await getRoutes(config, signal);
             const resolved = resolveRoute(params.route, config.webFetchRoute, routes, "webFetch");
-            if (!resolved) {
-                return {
-                    content: [{ type: "text", text: NO_ROUTE_HINT }],
-                    isError: true,
-                    details: { ok: false },
-                };
-            }
+            if (!resolved) return noRouteResult();
             onUpdate?.({
                 content: [
                     { type: "text", text: `Fetching URL via 9router route ${resolved.route}...` },
                 ],
                 details: { partial: true, route: resolved.route },
             });
-            const maxCharacters = clampNumber(
-                params.max_characters,
-                DEFAULT_FETCH_CHARACTERS,
-                1,
-                MAX_FETCH_CHARACTERS,
-            );
+            const maxCharacters = params.max_characters ?? DEFAULT_FETCH_CHARACTERS;
             const body: Record<string, unknown> = {
                 model: resolved.apiModel,
                 url: params.url,
@@ -606,13 +510,7 @@ export default function ninerouter(pi: ExtensionAPI) {
                     details: { ok: true, route: resolved.route, request: body, response: payload },
                 };
             } catch (err) {
-                return {
-                    content: [
-                        { type: "text", text: `9router web fetch failed: ${errorText(err)}` },
-                    ],
-                    isError: true,
-                    details: { ok: false, route: resolved.route, request: body },
-                };
+                return failureResult("web fetch", err, resolved.route, body);
             }
         },
     });

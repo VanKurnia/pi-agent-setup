@@ -6,7 +6,7 @@
  */
 
 import { type Dirent } from "node:fs";
-import { access, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { access, readdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, matchesGlob, relative } from "node:path";
 import {
     CONFIG_DIR_NAME,
@@ -17,6 +17,7 @@ import {
 import type { SelectItem } from "@earendil-works/pi-tui";
 import { promptForName, showPicker } from "../shared/picker.ts";
 import { ensureExtConfigDir, extConfigPath } from "../shared/ext-config.ts";
+import { safeReadText } from "../shared/safe-read.ts";
 
 // =============================================================================
 // Constants & Types
@@ -489,11 +490,7 @@ async function setExtensionState(
             target === "enabled"
                 ? [entry.disabledPath, entry.activePath]
                 : [entry.activePath, entry.disabledPath];
-        try {
-            await unlink(destination);
-        } catch {
-            // Destination does not exist; proceed cleanly
-        }
+        await rm(destination, { force: true });
         await rename(source, destination);
         return { ok: true };
     } catch (error) {
@@ -663,9 +660,11 @@ export function presetStorePath(): string {
     return extConfigPath("ext-presets.json");
 }
 
-export async function readPresetFile(): Promise<PresetFile> {
+export function readPresetFile(): PresetFile {
+    const text = safeReadText(presetStorePath());
+    if (text === null) return { version: 1, presets: {} };
     try {
-        const parsed = JSON.parse(await readFile(presetStorePath(), "utf8")) as unknown;
+        const parsed = JSON.parse(text) as unknown;
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             const file = parsed as { version?: unknown; presets?: unknown };
             if (file.version !== 1) return { version: 1, presets: {} };
@@ -679,7 +678,7 @@ export async function readPresetFile(): Promise<PresetFile> {
             }
         }
     } catch {
-        // missing/corrupt reads as empty; never throw here
+        return { version: 1, presets: {} };
     }
     return { version: 1, presets: {} };
 }

@@ -1,38 +1,30 @@
 /**
- * skills-hint: variant autocomplete for the builtin `/skill:name` commands.
+ * skills-hint — argument autocomplete for the builtin `/skill:<name>` commands.
  *
- * Pi completes `/skill:<name>` itself but offers nothing for the arguments
- * after it. This extension plugs into that builtin mechanism with
- * `ctx.ui.addAutocompleteProvider` (same hook as the
- * `github-issue-autocomplete` example): when the input looks like
- * `/skill:<name> <partial>`, it suggests the skill's hint variants and
- * delegates everything else to pi untouched.
- *
- * Variants come from an `argument-hint` in the skill frontmatter
- * (`metadata.argument-hint` first — spec-safe, top-level fallback):
- *   metadata:
- *     argument-hint: "[quick | deep | plan <description>] [--issues]"
- *
- * shortcut: only the first argument token completes; further args fall back
- * to pi's default (file) completion.
+ * Pi builds those commands without `getArgumentCompletions` (only name and
+ * description reach the provider), so their arguments have exactly one hook:
+ * `ctx.ui.addAutocompleteProvider`. This wrapper answers
+ * `/skill:<name> <partial>` from the skill's frontmatter `argument-hint`
+ * (`metadata.argument-hint` first, top-level fallback) and hands every other
+ * input back to pi's own provider. Only the first argument token completes;
+ * later arguments keep pi's file completion.
  */
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { CONFIG_DIR_NAME, getAgentDir } from "@earendil-works/pi-coding-agent";
+import {
+    CONFIG_DIR_NAME,
+    getAgentDir,
+    loadSkillsFromDir,
+    parseFrontmatter,
+    type ExtensionAPI,
+    type SkillFrontmatter,
+} from "@earendil-works/pi-coding-agent";
 import type {
     AutocompleteItem,
     AutocompleteProvider,
     AutocompleteSuggestions,
 } from "@earendil-works/pi-tui";
-import { type Dirent, existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { safeReadText } from "./shared/safe-read.ts";
-
-// First `argument-hint:` line in frontmatter (covers nested metadata form too).
-function extractHint(frontmatter: string): string | null {
-    const m = frontmatter.match(/^[ \t]*argument-hint[ \t]*:[ \t]*["']?(.+?)["']?[ \t]*$/m);
-    return m ? m[1].trim() : null;
-}
 
 // "[quick | plan <desc>] [--issues]" -> ["quick", "plan", "--issues"].
 function hintToTokens(hint: string): string[] {
@@ -40,16 +32,29 @@ function hintToTokens(hint: string): string[] {
     return [...new Set(cleaned.match(/-{0,2}[A-Za-z0-9][A-Za-z0-9_-]*/g) ?? [])];
 }
 
-function parseSkill(file: string): { name: string; tokens: string[] } | null {
+/** YAML gives a string for a quoted hint and a sequence for an unquoted one. */
+function hintText(value: unknown): string | null {
+    const text = Array.isArray(value)
+        ? value.filter((entry): entry is string => typeof entry === "string").join(" ")
+        : value;
+    return typeof text === "string" ? text.trim() || null : null;
+}
+
+function readHintTokens(file: string): string[] {
     const text = safeReadText(file);
-    if (!text) return null;
-    const fm = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
-    if (!fm) return null;
-    const name = fm[1].match(/^[ \t]*name[ \t]*:[ \t]*(.+?)[ \t]*$/m)?.[1].trim();
-    const hint = extractHint(fm[1]);
-    if (!name || !hint) return null;
-    const tokens = hintToTokens(hint);
-    return tokens.length > 0 ? { name, tokens } : null;
+    if (!text) return [];
+    try {
+        const { frontmatter } = parseFrontmatter<SkillFrontmatter>(text);
+        const metadata = frontmatter.metadata;
+        const nested =
+            typeof metadata === "object" && metadata !== null
+                ? (metadata as Record<string, unknown>)
+                : {};
+        const hint = hintText(nested["argument-hint"]) ?? hintText(frontmatter["argument-hint"]);
+        return hint ? hintToTokens(hint) : [];
+    } catch {
+        return [];
+    }
 }
 
 function loadHintedSkills(cwd: string): Map<string, string[]> {
@@ -59,30 +64,18 @@ function loadHintedSkills(cwd: string): Map<string, string[]> {
         join(cwd, CONFIG_DIR_NAME, "skills"),
         join(cwd, ".agents", "skills"),
     ];
-
     const out = new Map<string, string[]>();
-    const walk = (dir: string, depth: number): void => {
-        if (depth < 0 || !existsSync(dir)) return;
-        let entries: Dirent[];
-        try {
-            entries = readdirSync(dir, { withFileTypes: true });
-        } catch {
-            return;
+    for (const dir of dirs) {
+        for (const skill of loadSkillsFromDir({ dir, source: "skills-hint" }).skills) {
+            const tokens = readHintTokens(skill.filePath);
+            if (tokens.length > 0 && !out.has(skill.name)) out.set(skill.name, tokens);
         }
-        for (const e of entries) {
-            if (!e.isDirectory() || e.name.startsWith(".")) continue;
-            const parsed = parseSkill(join(dir, e.name, "SKILL.md"));
-            if (parsed && !out.has(parsed.name)) out.set(parsed.name, parsed.tokens);
-            walk(join(dir, e.name), depth - 1);
-        }
-    };
-    for (const d of dirs) walk(d, 2);
+    }
     return out;
 }
 
 // `/skill:improve re|` -> { name: "improve", partial: "re" }; else null.
-// Requires the space after the skill name, so plain `/skill:imp` name
-// completion stays entirely on the builtin path.
+// The required space keeps plain `/skill:imp` name completion on the builtin path.
 function matchSkillInput(textBeforeCursor: string): { name: string; partial: string } | null {
     const m = textBeforeCursor.match(/\/skill:([A-Za-z0-9_-]+)\s+(\S*)$/);
     return m ? { name: m[1], partial: m[2] } : null;

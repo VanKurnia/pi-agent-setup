@@ -15,6 +15,8 @@ import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 export default function sessionMgr(pi: ExtensionAPI): void {
+    const exec: ExtensionAPI["exec"] = (command, args, options) => pi.exec(command, args, options);
+
     // ---- rename_session (tool) ----
     pi.registerTool({
         name: "rename_session",
@@ -78,7 +80,7 @@ export default function sessionMgr(pi: ExtensionAPI): void {
                 return;
             }
             const { handleSessionMgr } = await import("./cleanup.ts");
-            await handleSessionMgr(getAgentDir(), ctx);
+            await handleSessionMgr(getAgentDir(), ctx, exec);
         },
     });
 
@@ -86,6 +88,6 @@ export default function sessionMgr(pi: ExtensionAPI): void {
     pi.on("session_start", async (event, ctx) => {
         if (event.reason !== "startup" || !ctx.hasUI) return;
         const { handleAutoCleanupOnStart } = await import("./cleanup.ts");
-        await handleAutoCleanupOnStart(ctx);
+        await handleAutoCleanupOnStart(ctx, exec);
     });
 }

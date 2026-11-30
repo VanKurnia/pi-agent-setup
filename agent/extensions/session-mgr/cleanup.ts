@@ -4,7 +4,6 @@
  * Loaded on-demand when `/session-mgr` is executed or during `session_start` auto-clean.
  */
 
-import { spawnSync } from "node:child_process";
 import {
     closeSync,
     copyFileSync,
@@ -12,7 +11,6 @@ import {
     fstatSync,
     mkdirSync,
     openSync,
-    readFileSync,
     readSync,
     readdirSync,
     renameSync,
@@ -25,11 +23,13 @@ import { basename, dirname, join } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { ensureExtConfigDir, extConfigPath } from "../shared/ext-config.ts";
 import type {
+    ExtensionAPI,
     ExtensionCommandContext,
     ExtensionContext,
     SessionHeader,
 } from "@earendil-works/pi-coding-agent";
 import { showPicker } from "../shared/picker.ts";
+import { safeReadText } from "../shared/safe-read.ts";
 import { normalizeDir, shortenHome } from "../shared/text-format.ts";
 import { fileStamp, listSessionFiles, readSessionHead } from "./session-ops.ts";
 
@@ -75,11 +75,10 @@ function normalizeStamp(value: unknown): string {
 }
 
 export function loadCleanupSettings(): Required<CleanupSettings> {
+    const text = safeReadText(getSettingsPath());
+    if (text === null) return { ...DEFAULT_SETTINGS };
     try {
-        const settingsPath = getSettingsPath();
-        if (!existsSync(settingsPath)) return { ...DEFAULT_SETTINGS };
-        const raw = readFileSync(settingsPath, "utf8");
-        const parsed = JSON.parse(raw) as Partial<CleanupSettings>;
+        const parsed = JSON.parse(text) as Partial<CleanupSettings>;
         return {
             autoCleanThresholdDays: normalizeThreshold(parsed.autoCleanThresholdDays),
             lastAutoCleanAt: normalizeStamp(parsed.lastAutoCleanAt),
@@ -112,29 +111,24 @@ function hostSettingsPath(): string {
     return join(getAgentDir(), "settings.json");
 }
 
-export function loadShareDestination(): ShareDestination {
+function hostSettings(): Record<string, unknown> {
+    const text = safeReadText(hostSettingsPath());
+    if (text === null) return {};
     try {
-        const parsed = JSON.parse(readFileSync(hostSettingsPath(), "utf8")) as {
-            sessionShareDestination?: unknown;
-        };
-        const v = parsed.sessionShareDestination;
-        if (v === "auto" || v === "gist" || v === "radius") return v;
+        return JSON.parse(text) as Record<string, unknown>;
     } catch {
-        // missing/corrupt/unknown reads as default; never throw here
+        return {};
     }
-    return "auto";
+}
+
+export function loadShareDestination(): ShareDestination {
+    const value = hostSettings().sessionShareDestination;
+    return value === "gist" || value === "radius" ? value : "auto";
 }
 
 export function saveShareDestination(value: ShareDestination): void {
-    const path = hostSettingsPath();
-    let parsed: Record<string, unknown> = {};
-    try {
-        parsed = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-    } catch {
-        // missing/corrupt host file: single key added to an empty object
-    }
-    parsed.sessionShareDestination = value;
-    writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`, "utf8");
+    const settings = { ...hostSettings(), sessionShareDestination: value };
+    writeFileSync(hostSettingsPath(), `${JSON.stringify(settings, null, 2)}\n`, "utf8");
 }
 
 // =============================================================================
@@ -148,48 +142,47 @@ export type TrashResult =
 
 const OS_TRASH_TIMEOUT_MS = 15000;
 
-function osTrashSucceeded(status: number | null, filePath: string): boolean {
-    return status === 0 && !existsSync(filePath);
+type Exec = ExtensionAPI["exec"];
+
+function osTrashSucceeded(code: number, filePath: string): boolean {
+    return code === 0 && !existsSync(filePath);
 }
 
-function tryOsTrash(filePath: string): boolean {
+/** `-Command` takes one string, so the path travels as a PowerShell single-quoted literal. */
+function powershellQuote(value: string): string {
+    return `'${value.replace(/'/g, "''")}'`;
+}
+
+async function tryOsTrash(filePath: string, exec: Exec): Promise<boolean> {
     try {
         if (process.platform === "win32") {
             const script =
-                "Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($env:PI_TRASH_TARGET,'OnlyErrorDialogs','SendToRecycleBin')";
-            const result = spawnSync(
+                "Add-Type -AssemblyName Microsoft.VisualBasic; " +
+                `[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile(${powershellQuote(filePath)},'OnlyErrorDialogs','SendToRecycleBin')`;
+            const result = await exec(
                 "powershell.exe",
                 ["-NoProfile", "-NonInteractive", "-Command", script],
-                {
-                    timeout: OS_TRASH_TIMEOUT_MS,
-                    env: { ...process.env, PI_TRASH_TARGET: filePath },
-                },
+                { timeout: OS_TRASH_TIMEOUT_MS },
             );
-            if (result.error) return false;
-            return osTrashSucceeded(result.status, filePath);
+            return osTrashSucceeded(result.code, filePath);
         }
         if (process.platform === "darwin") {
             const escaped = filePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
             const expr = `tell application "Finder" to delete POSIX file "${escaped}"`;
-            const result = spawnSync("osascript", ["-e", expr], {
-                timeout: OS_TRASH_TIMEOUT_MS,
-            });
-            if (result.error) return false;
-            return osTrashSucceeded(result.status, filePath);
+            const result = await exec("osascript", ["-e", expr], { timeout: OS_TRASH_TIMEOUT_MS });
+            return osTrashSucceeded(result.code, filePath);
         }
         if (process.platform === "linux") {
-            const gio = spawnSync("gio", ["trash", "--", filePath], {
+            // `ExecResult` reports a missing binary as a failed run, not as a
+            // distinct errno, so both trash tools are tried in turn.
+            const gio = await exec("gio", ["trash", "--", filePath], {
                 timeout: OS_TRASH_TIMEOUT_MS,
             });
-            if (!gio.error && osTrashSucceeded(gio.status, filePath)) return true;
-            const gioCode = (gio.error as NodeJS.ErrnoException | undefined)?.code;
-            if (gio.error && gioCode !== "ENOENT") return false;
-            if (!gio.error) return false;
-            const fallback = spawnSync("trash-put", ["--", filePath], {
+            if (osTrashSucceeded(gio.code, filePath)) return true;
+            const trashPut = await exec("trash-put", ["--", filePath], {
                 timeout: OS_TRASH_TIMEOUT_MS,
             });
-            if (fallback.error) return false;
-            return osTrashSucceeded(fallback.status, filePath);
+            return osTrashSucceeded(trashPut.code, filePath);
         }
         return false;
     } catch {
@@ -241,9 +234,13 @@ function localTrash(agentDir: string, filePath: string): TrashResult {
     }
 }
 
-export function trashSessionFile(agentDir: string, filePath: string): TrashResult {
+export async function trashSessionFile(
+    agentDir: string,
+    filePath: string,
+    exec: Exec,
+): Promise<TrashResult> {
     try {
-        if (tryOsTrash(filePath)) return { kind: "os" };
+        if (await tryOsTrash(filePath, exec)) return { kind: "os" };
         if (!existsSync(filePath)) {
             return { kind: "failed", error: `Source file not found: ${filePath}` };
         }
@@ -437,16 +434,17 @@ function sweepEmptySessionFolders(agentDir: string): number {
 }
 
 /** Trash session files, reporting how many went to the OS recycle bin vs the local fallback. */
-export function trashCandidates(
+export async function trashCandidates(
     agentDir: string,
     files: string[],
-): { os: number; local: number; failed: string[] } {
+    exec: Exec,
+): Promise<{ os: number; local: number; failed: string[] }> {
     let os = 0;
     let local = 0;
     const failed: string[] = [];
 
     for (const f of files) {
-        const r = trashSessionFile(agentDir, f);
+        const r = await trashSessionFile(agentDir, f, exec);
         if (r.kind === "os") os++;
         else if (r.kind === "local") local++;
         else failed.push(`${basename(f)}: ${r.error}`);
@@ -517,6 +515,7 @@ async function cleanNow(
     agentDir: string,
     ctx: ExtensionCommandContext,
     thresholdDays: number,
+    exec: Exec,
 ): Promise<void> {
     const cands = eligibleSessions(agentDir, ctx, thresholdDays);
     if (cands.length === 0) {
@@ -544,7 +543,7 @@ async function cleanNow(
     if (!picked) return;
 
     const files = expandWithSubagentDescendants([picked]);
-    const r = trashCandidates(agentDir, files);
+    const r = await trashCandidates(agentDir, files, exec);
     if (r.failed.length > 0) {
         ctx.ui.notify(`Failed: ${r.failed.join("; ")}`, "error");
         return;
@@ -595,6 +594,7 @@ async function editShareDestination(
 export async function handleSessionMgr(
     agentDir: string,
     ctx: ExtensionCommandContext,
+    exec: Exec,
 ): Promise<void> {
     for (;;) {
         const thresholdDays = loadCleanupSettings().autoCleanThresholdDays;
@@ -632,14 +632,14 @@ export async function handleSessionMgr(
             continue;
         }
         if (picked === "clean-now") {
-            await cleanNow(agentDir, ctx, loadCleanupSettings().autoCleanThresholdDays);
+            await cleanNow(agentDir, ctx, loadCleanupSettings().autoCleanThresholdDays, exec);
             continue;
         }
         return;
     }
 }
 
-export async function handleAutoCleanupOnStart(ctx: ExtensionContext): Promise<void> {
+export async function handleAutoCleanupOnStart(ctx: ExtensionContext, exec: Exec): Promise<void> {
     try {
         if (!ctx.hasUI) return;
         const settings = loadCleanupSettings();
@@ -671,7 +671,7 @@ export async function handleAutoCleanupOnStart(ctx: ExtensionContext): Promise<v
             ))
         )
             return;
-        const r = trashCandidates(agentDir, files);
+        const r = await trashCandidates(agentDir, files, exec);
         ctx.ui.notify(
             `Cleaned ${files.length - r.failed.length} (${r.os} recycle bin, ${r.local} local trash${r.failed.length ? `, ${r.failed.length} failed` : ""})`,
             r.failed.length > 0 ? "warning" : "info",
