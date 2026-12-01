@@ -1,3 +1,4 @@
+import { StringEnum } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { type Static, Type } from "typebox";
 
@@ -15,6 +16,20 @@ export const subagentParams = Type.Object({
 
 export type SubagentParams = Static<typeof subagentParams>;
 
+/** The tool's result contract. `text` mirrors `content`, which scripts no longer receive. */
+export const subagentOutput = Type.Object({
+    status: StringEnum(["done", "aborted", "blocked", "timeout", "no-summary", "error"] as const, {
+        description: "How the dispatch ended",
+    }),
+    text: Type.String({ description: "The model-facing result text, unchanged" }),
+    terminal: Type.Optional(Type.String({ description: "herdr terminal address" })),
+    session: Type.Optional(Type.String({ description: "Child session file" })),
+    reused: Type.Optional(Type.Boolean({ description: "A warm child took the task" })),
+    reason: Type.Optional(
+        Type.String({ description: "Short token naming why a non-done status was returned" }),
+    ),
+});
+
 export default function herdrSubagents(pi: ExtensionAPI): void {
     pi.registerTool({
         name: "subagent",
@@ -27,6 +42,7 @@ export default function herdrSubagents(pi: ExtensionAPI): void {
             "subagent: include only what the parent snapshot lacks — goal, constraints, and expected output format.",
         ],
         parameters: subagentParams,
+        outputSchema: subagentOutput,
         async execute(_toolCallId, params, signal, _onUpdate, ctx) {
             const { runSubagentTool } = await import("./tool-body.ts");
             return runSubagentTool(params, signal, ctx);

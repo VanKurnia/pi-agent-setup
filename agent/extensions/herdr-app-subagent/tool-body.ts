@@ -51,8 +51,31 @@ import {
     type AgentConfig,
 } from "./agents.ts";
 
-function errorResult(text: string): AgentToolResult<unknown> {
-    return { content: [{ type: "text", text }], isError: true, details: {} };
+/**
+ * Every failure result. `text` is the model-facing sentence (unchanged by this
+ * module's contract); `reason` is the short, stable token a script matches on.
+ */
+function errorResult(
+    text: string,
+    reason: string,
+    fields: { terminal?: string; session?: string; reused?: boolean } = {},
+    status: "error" | "aborted" | "blocked" | "timeout" = "error",
+): AgentToolResult<unknown> {
+    return {
+        content: [{ type: "text", text }],
+        isError: true,
+        // Absent keys are omitted, never set to undefined: `structuredContent` is a
+        // JsonValue and `undefined` is not a member of that union.
+        structuredContent: {
+            status,
+            text,
+            reason,
+            ...(fields.terminal === undefined ? {} : { terminal: fields.terminal }),
+            ...(fields.session === undefined ? {} : { session: fields.session }),
+            ...(fields.reused === undefined ? {} : { reused: fields.reused }),
+        },
+        details: {},
+    };
 }
 
 function abortResult(terminal: string, sessionFile?: string): AgentToolResult<unknown> {
@@ -63,6 +86,9 @@ function abortResult(terminal: string, sessionFile?: string): AgentToolResult<un
     return errorResult(
         `Subagent run was aborted; its sub-agent terminal ${terminal} was left running${session}. ` +
             "Dispatch again with fresh:false to continue it.",
+        "aborted",
+        { terminal, session: sessionFile },
+        "aborted",
     );
 }
 
@@ -74,13 +100,16 @@ function noSummaryResult(
     session: string,
     reused: boolean,
 ): AgentToolResult<unknown> {
+    const text = `Subagent (\`${agentName}\`) finished without a text summary. Its session is ${session} — read it, or dispatch again with fresh:false to continue it.`;
     return {
-        content: [
-            {
-                type: "text",
-                text: `Subagent (\`${agentName}\`) finished without a text summary. Its session is ${session} — read it, or dispatch again with fresh:false to continue it.`,
-            },
-        ],
+        content: [{ type: "text", text }],
+        structuredContent: {
+            status: "no-summary",
+            text,
+            terminal,
+            session,
+            reused,
+        },
         details: { mode: "single", terminal, session, reused, noSummary: true },
     };
 }
@@ -92,6 +121,9 @@ async function blockedResult(terminal: string, when: string): Promise<AgentToolR
     return errorResult(
         `herdr subagent terminal ${terminal} is blocked ${when}: an approval or question dialog is waiting in the child. ` +
             `It was left running — answer the dialog there, then dispatch again with fresh:false.${await readAgentTail(terminal)}`,
+        "blocked",
+        { terminal },
+        "blocked",
     );
 }
 
@@ -106,6 +138,9 @@ function timedOut(
     return errorResult(
         `herdr subagent still working after ${Math.round(usedMs / 60000)} min; terminal ${terminal} was left running${session}. ` +
             "Dispatch again with fresh:false to collect or continue it.",
+        "timed-out",
+        { terminal, session: sessionFile },
+        "timeout",
     );
 }
 
@@ -176,13 +211,14 @@ export async function runSubagentTool(
         return errorResult(
             `herdr-subagents needs a herdr-core session; ${missing.join(" and ")} ` +
                 `${missing.length === 1 ? "is" : "are"} not set. Start pi from a herdr-core terminal and retry.`,
+            "missing-herdr-env",
         );
     }
     // Before any dispatch call: an older core would otherwise fail inside
     // runTerminal with an unknown-method error.
     const protocolProblem = await herdrProtocolProblem();
     if (protocolProblem !== undefined) {
-        return errorResult(`herdr subagent failed: ${protocolProblem}`);
+        return errorResult(`herdr subagent failed: ${protocolProblem}`, "herdr-protocol");
     }
     const cwd: string = ctx.cwd;
     const { agents } = discoverAgents(cwd, "user");
@@ -192,11 +228,13 @@ export async function runSubagentTool(
     if (!agent) {
         return errorResult(
             `Unknown agent: ${params.agent}. Available: ${agents.map((candidate) => candidate.name).join(", ")}`,
+            "unknown-agent",
         );
     }
     if (!isSafeAgentName(agent.name)) {
         return errorResult(
             `Unsafe agent name: ${agent.name}. Agent names must match [A-Za-z0-9._-].`,
+            "unsafe-agent-name",
         );
     }
     // Model/thinking follow agent/ext-config/subagents.json (read-only sharing with
@@ -324,7 +362,10 @@ export async function runSubagentTool(
             }
         };
         if (lockPath !== undefined && !acquireLock(lockPath)) {
-            return errorResult(`subagent ${agent.name} is already starting; retry shortly.`);
+            return errorResult(
+                `subagent ${agent.name} is already starting; retry shortly.`,
+                "locked",
+            );
         }
         try {
             // Fresh wins over reuse and is the default: reap first, so the lookup
@@ -333,6 +374,7 @@ export async function runSubagentTool(
                 if (signal?.aborted) {
                     return errorResult(
                         `subagent ${agent.name} was cancelled before its fresh session started.`,
+                        "teardown-failed",
                     );
                 }
                 for (const child of await listTerminals(labels)) {
@@ -341,6 +383,8 @@ export async function runSubagentTool(
                     if (!(await awaitTerminalGone(child.address, KILL_WAIT_MS))) {
                         return errorResult(
                             `subagent ${agent.name} could not be ended; terminal ${child.address} is still running.`,
+                            "teardown-failed",
+                            { terminal: child.address },
                         );
                     }
                     await removeTerminal(child.address);
@@ -353,6 +397,7 @@ export async function runSubagentTool(
                     if (lookupSessionFile() !== undefined) {
                         return errorResult(
                             `subagent ${agent.name}: the previous session file under ${linked.groupDir} could not be deleted, so it would resume. Nothing was launched.`,
+                            "teardown-failed",
                         );
                     }
                 }
@@ -412,7 +457,7 @@ export async function runSubagentTool(
             if (lockPath !== undefined) releaseLock(lockPath);
         }
         if (terminal === undefined) {
-            return errorResult("herdr subagent failed to obtain a terminal.");
+            return errorResult("herdr subagent failed to obtain a terminal.", "no-terminal");
         }
         const child: string = terminal;
         const startedAt = Date.now();
@@ -432,6 +477,14 @@ export async function runSubagentTool(
             }
             return {
                 content: [{ type: "text", text: late.text }],
+                structuredContent: {
+                    status: "done",
+                    text: late.text,
+                    // Not narrowed inside this closure; `undefined` is not a JsonValue member.
+                    ...(terminal === undefined ? {} : { terminal }),
+                    session: late.session,
+                    reused,
+                },
                 details: {
                     mode: "single",
                     terminal,
@@ -474,12 +527,16 @@ export async function runSubagentTool(
             const session = sessionFile === undefined ? "" : ` (session ${sessionFile})`;
             return errorResult(
                 `herdr subagent terminal ${child} exited before its turn ended${session}.`,
+                "exited",
+                { terminal: child, session: sessionFile },
             );
         }
         if (verdict === "not-started") {
             const session = sessionFile === undefined ? "" : ` (session ${sessionFile})`;
             return errorResult(
                 `herdr subagent terminal ${child} did not take the task; it is still pending there${session}.`,
+                "not-started",
+                { terminal: child, session: sessionFile },
             );
         }
         if (verdict === "waiting") return timedOut(child, sessionFile, Date.now() - startedAt);
@@ -492,13 +549,19 @@ export async function runSubagentTool(
                 await closeTerminal(child);
                 return errorResult(
                     `herdr subagent finished but no session file was found under ${sessionDir}.`,
+                    "no-session-file",
+                    { terminal: child },
                 );
             }
             sessionFile = path.join(sessionDir, jsonlFiles[0]);
         }
         if (sessionFile === undefined) {
             await closeTerminal(child);
-            return errorResult("herdr subagent finished but no session file was found.");
+            return errorResult(
+                "herdr subagent finished but no session file was found.",
+                "no-session-file",
+                { terminal: child },
+            );
         }
         const ours = readOurTurn();
         if (ours === undefined) {
@@ -508,12 +571,21 @@ export async function runSubagentTool(
             if ((await getTerminal(child)).state === "finished") {
                 return errorResult(
                     `herdr subagent terminal ${child} exited before answering (session ${sessionFile}).`,
+                    "finished-without-text",
+                    { terminal: child, session: sessionFile },
                 );
             }
             return noSummaryResult(agent.name, child, sessionFile, reused);
         }
         return {
             content: [{ type: "text", text: ours.text }],
+            structuredContent: {
+                status: "done",
+                text: ours.text,
+                terminal,
+                session: ours.session,
+                reused,
+            },
             details: {
                 mode: "single",
                 terminal,
@@ -528,6 +600,14 @@ export async function runSubagentTool(
         // The child may already hold the answer. Never reclaim on an unexpected
         // error: a `fresh: false` dispatch reuses it (findReusableChild), while the
         // default dispatch discards it.
-        return errorResult(formatSubagentFailure({ terminal, sessionFile, message }));
+        return errorResult(
+            formatSubagentFailure({ terminal, sessionFile, message }),
+            "unexpected",
+            {
+                terminal,
+                session: sessionFile,
+                reused,
+            },
+        );
     }
 }
