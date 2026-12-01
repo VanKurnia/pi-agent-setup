@@ -8,56 +8,13 @@
 // three surfaces, guideline naming, and guideline/parameter overlap.
 // No model calls, no session writes.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { createTestJiti, importProd, ROOT, runCases } from "../subagent/helpers.mjs";
+import { runCases } from "../subagent/helpers.mjs";
+import { captureTools } from "./registry.mjs";
 
-const jiti = await createTestJiti();
-
-// Only the ExtensionAPI methods the seven factories call at load time, so a new
-// load-time dependency fails loudly instead of being silently absorbed.
-const tools = {};
-const byFile = {};
-const piStub = {
-    on: () => {},
-    registerTool: (tool) => {
-        tools[tool.name] = tool;
-    },
-    registerCommand: () => {},
-    registerMessageRenderer: () => {},
-    registerEntryRenderer: () => {},
-};
-
-const entries = {
-    "agent/extensions/ask-user-question.js": ["ask_user_question"],
-    "agent/extensions/blackhole/index.js": ["recall"],
-    "agent/extensions/db-viewer/index.js": ["query_sqlite", "query_mysql", "db_status", "db_save"],
-    "agent/extensions/ninerouter.js": ["ninerouter_web_search", "ninerouter_web_fetch"],
-    "agent/extensions/session-mgr/index.js": ["rename_session"],
-    "agent/extensions/smart-web-access/index.js": ["web_search", "web_fetch"],
-    "agent/extensions/herdr-app-subagent/index.js": ["subagent"],
-};
-
-// An entry is live when pi would load it: its `.ts` source still exists. Toggling an
-// extension renames `<name>.ts` to `<name>.ts.disabled`, so a missing source covers both.
-function isLiveEntry(relPath) {
-    return existsSync(resolve(ROOT, relPath.replace(/\.js$/, ".ts")));
-}
-
-const live = Object.entries(entries).filter(([relPath]) => {
-    if (isLiveEntry(relPath)) return true;
-    console.log(`  skip ${relPath} (extension disabled or file missing)`);
-    return false;
-});
+const { tools, byFile, live } = await captureTools();
 assert.ok(live.length > 0, "no live entry files — check the entries map and extension toggles");
 
 for (const [relPath, expected] of live) {
-    const mod = await importProd(jiti, relPath);
-    const factory = mod.default ?? mod;
-    assert.equal(typeof factory, "function", `${relPath} factory missing`);
-    const before = new Set(Object.keys(tools));
-    factory(piStub);
-    byFile[relPath] = Object.keys(tools).filter((name) => !before.has(name));
     for (const name of expected) {
         assert.ok(tools[name], `${relPath} did not register ${name}`);
     }
