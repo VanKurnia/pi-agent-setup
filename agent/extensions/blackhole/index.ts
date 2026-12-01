@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { setBlackholeSnapshotApi } from "../shared/blackhole-api.ts";
-import { recallParams } from "./recall-schema.ts";
+import { recallOutput, recallParams } from "./recall-schema.ts";
 import { getAutoCompactThreshold, getBlackholeConfigPath, loadBlackholeConfig } from "./config.ts";
 import { compileVccSummary, rawTokensSinceLastCompaction } from "./compaction.ts";
 import {
@@ -264,6 +264,7 @@ export default function (pi: ExtensionAPI): void {
             "recall: if nothing matches, retry with fewer terms or a different pattern.",
         ],
         parameters: recallParams,
+        outputSchema: recallOutput,
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const { runRecallTool } = await import("./recall-tool.ts");
             return runRecallTool(params, ctx);

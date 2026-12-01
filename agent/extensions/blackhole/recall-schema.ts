@@ -40,3 +40,47 @@ export const recallParams = Type.Object({
 });
 
 export type RecallParams = Static<typeof recallParams>;
+
+/** Output of the `recall` tool. `text` mirrors `content`, which scripts no longer receive. */
+export const recallOutput = Type.Object({
+    kind: StringEnum(
+        [
+            "memory",
+            "touched",
+            "entry-text",
+            "entry-payload",
+            "expand",
+            "session",
+            "entry",
+            "search",
+            "missing",
+            "parent-unavailable",
+        ] as const,
+        { description: "Which branch answered" },
+    ),
+    text: Type.String({ description: "The model-facing text, unchanged" }),
+    entry: Type.Optional(Type.Number({ description: "Entry index the answer is about" })),
+    entries: Type.Optional(
+        Type.Array(Type.Number(), { description: "Entry indices the answer covers" }),
+    ),
+    id: Type.Optional(Type.String({ description: 'Memory id, for kind "memory"' })),
+    files: Type.Optional(
+        Type.Array(Type.String(), { description: 'Files touched, for kind "touched"' }),
+    ),
+    messages: Type.Optional(Type.Number({ description: 'Message count, for kind "session"' })),
+    page: Type.Optional(Type.Number({ description: 'Page served, for kind "search"' })),
+    totalPages: Type.Optional(Type.Number()),
+    total: Type.Optional(Type.Number({ description: "Total hits before paging" })),
+    matches: Type.Optional(
+        Type.Array(
+            Type.Object({
+                index: Type.Number(),
+                role: Type.String(),
+                preview: Type.String(),
+            }),
+            { description: 'Hits on this page, for kind "search"' },
+        ),
+    ),
+});
+
+export type RecallOutput = Static<typeof recallOutput>;

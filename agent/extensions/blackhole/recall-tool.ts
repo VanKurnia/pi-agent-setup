@@ -150,15 +150,12 @@ export async function runRecallTool(
         } else {
             const parent = readParentTranscript(ctx);
             if (!parent) {
+                const text = api
+                    ? `No parent session linked to this session (child: ${childSessionId || "unknown"}). source:"parent" only works inside a subagent child run dispatched from a parent session.`
+                    : 'Subagent snapshot provider not available in this session and no parent link found; source:"parent" needs a dispatcher-registered parent link (herdr delegates via session header; disk fallback applies).';
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text: api
-                                ? `No parent session linked to this session (child: ${childSessionId || "unknown"}). source:"parent" only works inside a subagent child run dispatched from a parent session.`
-                                : 'Subagent snapshot provider not available in this session and no parent link found; source:"parent" needs a dispatcher-registered parent link (herdr delegates via session header; disk fallback applies).',
-                        },
-                    ],
+                    content: [{ type: "text", text }],
+                    structuredContent: { kind: "parent-unavailable", text },
                     details: undefined,
                 };
             }
@@ -186,7 +183,11 @@ export async function runRecallTool(
             const text = obs
                 ? `[Observation ${obs.id}] (${new Date(obs.createdAt).toISOString()}):\n${obs.text}`
                 : `[Reflection ${ref!.id}] (${new Date(ref!.createdAt).toISOString()}):\n${ref!.text}`;
-            return { content: [{ type: "text", text }], details: undefined };
+            return {
+                content: [{ type: "text", text }],
+                structuredContent: { kind: "memory", text, id: query },
+                details: undefined,
+            };
         }
     }
 
@@ -197,7 +198,11 @@ export async function runRecallTool(
             touched.length > 0
                 ? `Files touched in session (${touched.length}):\n${touched.map((f) => `- ${f}`).join("\n")}`
                 : "No files touched in session.";
-        return { content: [{ type: "text", text }], details: undefined };
+        return {
+            content: [{ type: "text", text }],
+            structuredContent: { kind: "touched", text, files: touched },
+            details: undefined,
+        };
     }
 
     // 3. Entry drill-down (#N:text, #N:file or #N:<path>), optionally windowed
@@ -207,21 +212,20 @@ export async function runRecallTool(
         const drill = parseDrillWindow(drillDownMatch[2].trim());
         const msg = messages[idx];
         if (!msg) {
+            const text = `Entry #${idx} not found.`;
             return {
-                content: [{ type: "text", text: `Entry #${idx} not found.` }],
+                content: [{ type: "text", text }],
+                structuredContent: { kind: "missing", text, entry: idx },
                 details: undefined,
             };
         }
         const continueHint = `#${idx}:${drill.selector}`;
         if (drill.selector.startsWith("text")) {
             const body = contentText(msg.content as string | readonly TextContent[]);
+            const text = windowPayload(body, drill, continueHint, maxChars);
             return {
-                content: [
-                    {
-                        type: "text",
-                        text: windowPayload(body, drill, continueHint, maxChars),
-                    },
-                ],
+                content: [{ type: "text", text }],
+                structuredContent: { kind: "entry-text", text, entry: idx },
                 details: undefined,
             };
         }
@@ -237,13 +241,10 @@ export async function runRecallTool(
             });
             if (tc) {
                 const body = JSON.stringify(tc, null, 2);
+                const text = windowPayload(body, drill, continueHint, maxChars);
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text: windowPayload(body, drill, continueHint, maxChars),
-                        },
-                    ],
+                    content: [{ type: "text", text }],
+                    structuredContent: { kind: "entry-payload", text, entry: idx },
                     details: undefined,
                 };
             }
@@ -258,25 +259,19 @@ export async function runRecallTool(
                 ? `[#${idx} ${msg.role || "unknown"}]:\n${JSON.stringify(msg, null, 2)}`
                 : `[#${idx}]: not found`;
         });
+        const text = truncateChars(expandedEntries.join("\n\n---\n\n"), maxChars);
         return {
-            content: [
-                {
-                    type: "text",
-                    text: truncateChars(expandedEntries.join("\n\n---\n\n"), maxChars),
-                },
-            ],
+            content: [{ type: "text", text }],
+            structuredContent: { kind: "expand", text, entries: params.expand },
             details: undefined,
         };
     }
 
     if (!query) {
+        const text = `Session contains ${messages.length} messages. Specify a query or #N index to inspect.`;
         return {
-            content: [
-                {
-                    type: "text",
-                    text: `Session contains ${messages.length} messages. Specify a query or #N index to inspect.`,
-                },
-            ],
+            content: [{ type: "text", text }],
+            structuredContent: { kind: "session", text, messages: messages.length },
             details: undefined,
         };
     }
@@ -287,21 +282,20 @@ export async function runRecallTool(
         const targetIdx = Number.parseInt(indexMatch[1], 10);
         const targetMsg = messages[targetIdx];
         if (!targetMsg) {
+            const text = `Entry #${targetIdx} not found in session.`;
             return {
-                content: [{ type: "text", text: `Entry #${targetIdx} not found in session.` }],
+                content: [{ type: "text", text }],
+                structuredContent: { kind: "missing", text, entry: targetIdx },
                 details: undefined,
             };
         }
         const serialized = JSON.stringify(targetMsg, null, 2);
+        const text =
+            truncateChars(serialized, maxChars) +
+            (serialized.length > maxChars ? "\n... (truncated)" : "");
         return {
-            content: [
-                {
-                    type: "text",
-                    text:
-                        truncateChars(serialized, maxChars) +
-                        (serialized.length > maxChars ? "\n... (truncated)" : ""),
-                },
-            ],
+            content: [{ type: "text", text }],
+            structuredContent: { kind: "entry", text, entry: targetIdx },
             details: undefined,
         };
     }
@@ -338,33 +332,40 @@ export async function runRecallTool(
         );
 
     const regex = safeRegex(query);
-    const hits: string[] = [];
+    const matched: Array<{ index: number; role: string; text: string }> = [];
     for (const { m, idx } of candidateMessages) {
         const text = messageSearchText(m, params.mode === "file");
         if (regex.test(text)) {
-            hits.push(`[#${idx} ${m.role || "unknown"}]: ${truncateChars(text, 200)}...`);
+            matched.push({ index: idx, role: m.role || "unknown", text: truncateChars(text, 200) });
         }
     }
+    const hits = matched.map((hit) => `[#${hit.index} ${hit.role}]: ${hit.text}...`);
 
     const pageSize = 5;
     const page = Math.max(1, params.page || 1);
     const totalPages = Math.max(1, Math.ceil(hits.length / pageSize));
     const pageHits = hits.slice((page - 1) * pageSize, page * pageSize);
+    const pageMatches = matched
+        .slice((page - 1) * pageSize, page * pageSize)
+        .map(({ index, role, text }) => ({ index, role, preview: text }));
     const outputHeader = `Matches for "${query}" (page ${page}/${totalPages}, total ${hits.length}):\n\n`;
     const output =
         hits.length > 0
             ? outputHeader + pageHits.join("\n\n")
             : `No matches found for query "${query}".`;
+    const text =
+        truncateChars(output, maxChars) + (output.length > maxChars ? "\n... (truncated)" : "");
 
     return {
-        content: [
-            {
-                type: "text",
-                text:
-                    truncateChars(output, maxChars) +
-                    (output.length > maxChars ? "\n... (truncated)" : ""),
-            },
-        ],
+        content: [{ type: "text", text }],
+        structuredContent: {
+            kind: "search",
+            text,
+            page,
+            totalPages,
+            total: hits.length,
+            matches: pageMatches,
+        },
         details: undefined,
     };
 }
