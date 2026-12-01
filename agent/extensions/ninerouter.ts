@@ -15,6 +15,8 @@ import { extConfigPath } from "./shared/ext-config.ts";
 import { safeReadText } from "./shared/safe-read.ts";
 import { truncateChars } from "./shared/text-format.ts";
 
+type JsonValue = string | number | boolean | null | JsonValue[] | { [k: string]: JsonValue };
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -199,7 +201,7 @@ function resolveRoute(
 // Response formatting
 // ---------------------------------------------------------------------------
 
-function formatSearchResponse(query: string, route: string, payload: unknown): string {
+function toSearchOutput(query: string, route: string, payload: unknown) {
     const response = payload as {
         results?: Record<string, unknown>[];
         answer?: unknown;
@@ -231,10 +233,35 @@ function formatSearchResponse(query: string, route: string, payload: unknown): s
         const errStr = JSON.stringify(response.errors);
         lines.push("", `Errors: ${errStr.length > 500 ? errStr.slice(0, 500) + "…" : errStr}`);
     }
-    return lines.join("\n");
+    const provider = typeof response.provider === "string" ? response.provider : undefined;
+    const answer =
+        typeof response.answer === "string" && response.answer.trim()
+            ? response.answer.trim()
+            : undefined;
+    const errors =
+        Array.isArray(response.errors) && response.errors.length > 0
+            ? response.errors.map((error) =>
+                  typeof error === "string" ? error : JSON.stringify(error),
+              )
+            : undefined;
+    return {
+        ok: true,
+        text: lines.join("\n"),
+        route,
+        // Absent optionals are omitted, not set to undefined: `structuredContent` is a
+        // JsonValue and `undefined` is not a member of that union.
+        ...(provider === undefined ? {} : { provider }),
+        ...(answer === undefined ? {} : { answer }),
+        ...(errors === undefined ? {} : { errors }),
+        results: results.map((result) => ({
+            title: typeof result.title === "string" ? result.title : "Untitled",
+            url: typeof result.url === "string" ? result.url : "",
+            snippet: typeof result.snippet === "string" ? result.snippet : "",
+        })),
+    };
 }
 
-function formatFetchResponse(route: string, payload: unknown, maxCharacters: number): string {
+function toFetchOutput(route: string, payload: unknown, maxCharacters: number) {
     const response = payload as {
         url?: unknown;
         title?: unknown;
@@ -243,7 +270,8 @@ function formatFetchResponse(route: string, payload: unknown, maxCharacters: num
     };
     const raw = typeof response.content?.text === "string" ? response.content.text : "";
     const head = truncateChars(raw, maxCharacters);
-    const text = head === raw ? raw : `${head}\n\n[truncated ${raw.length - head.length} chars]`;
+    const rendered =
+        head === raw ? raw : `${head}\n\n[truncated ${raw.length - head.length} chars]`;
     const lines = [
         `9router web fetch: ${typeof response.url === "string" ? response.url : ""}`,
         `Route: ${route}${response.provider ? ` (provider: ${String(response.provider)})` : ""}`,
@@ -252,8 +280,21 @@ function formatFetchResponse(route: string, payload: unknown, maxCharacters: num
         lines.push(`Title: ${response.title.trim()}`);
     }
     if (response.content?.format) lines.push(`Format: ${String(response.content.format)}`);
-    lines.push("", text || "No content returned.");
-    return lines.join("\n");
+    lines.push("", rendered || "No content returned.");
+    const url = typeof response.url === "string" ? response.url : undefined;
+    const title = typeof response.title === "string" ? response.title : undefined;
+    const format =
+        typeof response.content?.format === "string" ? response.content.format : undefined;
+    return {
+        ok: true,
+        text: lines.join("\n"),
+        route,
+        ...(url === undefined ? {} : { url }),
+        ...(title === undefined ? {} : { title }),
+        ...(format === undefined ? {} : { format }),
+        body: raw,
+        truncatedChars: raw.length - head.length,
+    };
 }
 
 // ---------------------------------------------------------------------------
@@ -284,10 +325,35 @@ interface FetchParams {
 const NO_ROUTE_HINT =
     "No 9router web route is configured or discovered. Add a web provider/combo in 9router, then set webSearchRoute/webFetchRoute in <agentDir>/ext-config/9router-config.json (or pass route explicitly).";
 
-function noRouteResult() {
+const searchOutput = Type.Object({
+    ok: Type.Boolean({ description: "False when no route was resolved or the request failed" }),
+    text: Type.String({ description: "The model-facing text, unchanged" }),
+    route: Type.Optional(Type.String({ description: "Route that answered" })),
+    provider: Type.Optional(Type.String()),
+    answer: Type.Optional(Type.String({ description: "Provider answer, when it returned one" })),
+    results: Type.Array(
+        Type.Object({ title: Type.String(), url: Type.String(), snippet: Type.String() }),
+        { description: "Results for this query; empty when ok is false" },
+    ),
+    errors: Type.Optional(Type.Array(Type.String())),
+});
+
+const fetchOutput = Type.Object({
+    ok: Type.Boolean(),
+    text: Type.String({ description: "The model-facing text, unchanged" }),
+    route: Type.Optional(Type.String()),
+    url: Type.Optional(Type.String()),
+    title: Type.Optional(Type.String()),
+    format: Type.Optional(Type.String()),
+    body: Type.Optional(Type.String({ description: "Extracted content, before truncation" })),
+    truncatedChars: Type.Optional(Type.Number()),
+});
+
+function noRouteResult(structured: (text: string) => JsonValue) {
     return {
         content: [{ type: "text" as const, text: NO_ROUTE_HINT }],
         isError: true,
+        structuredContent: structured(NO_ROUTE_HINT),
         details: { ok: false },
     };
 }
@@ -297,10 +363,13 @@ function failureResult(
     error: unknown,
     route: string,
     request: Record<string, unknown>,
+    structured: (text: string) => JsonValue,
 ) {
+    const text = `9router ${label} failed: ${errorText(error)}`;
     return {
-        content: [{ type: "text" as const, text: `9router ${label} failed: ${errorText(error)}` }],
+        content: [{ type: "text" as const, text }],
         isError: true,
+        structuredContent: structured(text),
         details: { ok: false, route, request },
     };
 }
@@ -385,11 +454,12 @@ export default function ninerouter(pi: ExtensionAPI) {
                 ),
             ),
         }),
+        outputSchema: searchOutput,
         async execute(_toolCallId, params: SearchParams, signal, onUpdate) {
             const config = loadConfig();
             const routes = await getRoutes(config, signal);
             const resolved = resolveRoute(params.route, config.webSearchRoute, routes, "webSearch");
-            if (!resolved) return noRouteResult();
+            if (!resolved) return noRouteResult((text) => ({ ok: false, text, results: [] }));
             onUpdate?.({
                 content: [
                     { type: "text", text: `Searching via 9router route ${resolved.route}...` },
@@ -423,17 +493,18 @@ export default function ninerouter(pi: ExtensionAPI) {
                     },
                     signal,
                 );
+                const output = toSearchOutput(params.query, resolved.route, payload);
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text: formatSearchResponse(params.query, resolved.route, payload),
-                        },
-                    ],
+                    content: [{ type: "text", text: output.text }],
+                    structuredContent: output,
                     details: { ok: true, route: resolved.route, request: body, response: payload },
                 };
             } catch (err) {
-                return failureResult("web search", err, resolved.route, body);
+                return failureResult("web search", err, resolved.route, body, (text) => ({
+                    ok: false,
+                    text,
+                    results: [],
+                }));
             }
         },
     });
@@ -472,11 +543,12 @@ export default function ninerouter(pi: ExtensionAPI) {
                 }),
             ),
         }),
+        outputSchema: fetchOutput,
         async execute(_toolCallId, params: FetchParams, signal, onUpdate) {
             const config = loadConfig();
             const routes = await getRoutes(config, signal);
             const resolved = resolveRoute(params.route, config.webFetchRoute, routes, "webFetch");
-            if (!resolved) return noRouteResult();
+            if (!resolved) return noRouteResult((text) => ({ ok: false, text }));
             onUpdate?.({
                 content: [
                     { type: "text", text: `Fetching URL via 9router route ${resolved.route}...` },
@@ -500,17 +572,17 @@ export default function ninerouter(pi: ExtensionAPI) {
                     },
                     signal,
                 );
+                const output = toFetchOutput(resolved.route, payload, maxCharacters);
                 return {
-                    content: [
-                        {
-                            type: "text",
-                            text: formatFetchResponse(resolved.route, payload, maxCharacters),
-                        },
-                    ],
+                    content: [{ type: "text", text: output.text }],
+                    structuredContent: output,
                     details: { ok: true, route: resolved.route, request: body, response: payload },
                 };
             } catch (err) {
-                return failureResult("web fetch", err, resolved.route, body);
+                return failureResult("web fetch", err, resolved.route, body, (text) => ({
+                    ok: false,
+                    text,
+                }));
             }
         },
     });
