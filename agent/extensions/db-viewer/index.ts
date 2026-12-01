@@ -1,4 +1,5 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { DatabaseSync } from "node:sqlite";
 import { existsSync, statSync } from "node:fs";
@@ -208,6 +209,14 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
             rows: Type.Array(Type.Record(Type.String(), Type.Any()), {
                 description: "Result rows, JSON-encoded",
             }),
+            reason: Type.Optional(
+                StringEnum(["blocked", "unknown-connection", "driver-error"] as const, {
+                    description: "Why the query did not run; absent on success",
+                }),
+            ),
+            message: Type.Optional(
+                Type.String({ description: "Driver or guard message; absent on success" }),
+            ),
         }),
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const safety = isQuerySafe(params.query);
@@ -215,6 +224,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: `Blocked: ${safety.reason}` }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "blocked",
+                        message: String(safety.reason),
+                    },
                     details: {},
                 };
             }
@@ -223,6 +238,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: unknownConnectionError("sqlite") }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "unknown-connection",
+                        message: unknownConnectionError("sqlite"),
+                    },
                     details: {},
                 };
             }
@@ -241,6 +262,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: `SQLite Error: ${message}` }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "driver-error",
+                        message,
+                    },
                     details: {},
                 };
             } finally {
@@ -284,6 +311,15 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
             rows: Type.Array(Type.Record(Type.String(), Type.Any()), {
                 description: "Result rows, JSON-encoded",
             }),
+            reason: Type.Optional(
+                StringEnum(
+                    ["blocked", "unknown-connection", "driver-missing", "driver-error"] as const,
+                    { description: "Why the query did not run; absent on success" },
+                ),
+            ),
+            message: Type.Optional(
+                Type.String({ description: "Driver or guard message; absent on success" }),
+            ),
         }),
         async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
             const safety = isQuerySafe(params.query);
@@ -291,6 +327,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: `Blocked: ${safety.reason}` }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "blocked",
+                        message: String(safety.reason),
+                    },
                     details: {},
                 };
             }
@@ -299,6 +341,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: unknownConnectionError("mysql") }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "unknown-connection",
+                        message: unknownConnectionError("mysql"),
+                    },
                     details: {},
                 };
             }
@@ -317,6 +365,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                         },
                     ],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "driver-missing",
+                        message: `Error loading mysql2: ${e.message}`,
+                    },
                     details: {},
                 };
             }
@@ -333,6 +387,12 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
                 return {
                     content: [{ type: "text", text: `MySQL Error: ${message}` }],
                     isError: true,
+                    structuredContent: {
+                        rowCount: 0,
+                        rows: [],
+                        reason: "driver-error",
+                        message,
+                    },
                     details: {},
                 };
             } finally {

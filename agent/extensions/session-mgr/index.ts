@@ -10,8 +10,9 @@
  * Command implementations and cleanup logic are loaded on demand.
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { AgentToolResult, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 
 export default function sessionMgr(pi: ExtensionAPI): void {
@@ -30,13 +31,19 @@ export default function sessionMgr(pi: ExtensionAPI): void {
         outputSchema: Type.Object({
             renamed: Type.Boolean(),
             name: Type.String(),
+            reason: Type.Optional(
+                StringEnum(["empty-name"] as const, {
+                    description: "Why the name was not applied; absent on success",
+                }),
+            ),
         }),
-        async execute(_toolCallId, params) {
+        async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
             const name = params.name.trim();
             if (name.length === 0) {
                 return {
                     content: [{ type: "text" as const, text: "Name cannot be empty." }],
                     isError: true,
+                    structuredContent: { renamed: false, name: params.name, reason: "empty-name" },
                     details: {},
                 };
             }
