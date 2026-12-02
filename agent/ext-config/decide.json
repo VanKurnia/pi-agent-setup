@@ -1,0 +1,5 @@
+{
+    "provider": "opencode",
+    "model": "jev-1.13-free",
+    "fallbacks": "auto"
+}
