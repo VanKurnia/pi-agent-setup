@@ -29,5 +29,36 @@
 12. Klaim hemat boot tanpa angka = dilarang; ukur dengan `.script/bench-extensions.mjs`.
 13. Config JSON extension tinggal di `agent/ext-config/`, diakses via `extConfigPath()` dan writer wajib `ensureExtConfigDir()`; data runtime tetap di direktori extension sendiri, root `agent/` khusus file milik pi.
 
+## Tool Hygiene (kontrak tool → model + codemode)
+Melengkapi "Extensions Creations" (struktur file & boot); bagian ini mengatur kontrak tool. Acuan: `extensions.md` (Signaling errors, Structured output, Execution mode, Tool Exposure) dan `codemode.md`.
+
+### Hasil & error
+1. Tool yang mengembalikan data wajib punya `outputSchema` + `structuredContent` yang match; `content` tetap diisi untuk model/TUI. Bentuk hasil beragam → satu schema dengan diskriminator `kind`.
+2. Cabang error wajib mengembalikan payload yang valid terhadap schema itu dan memuat sebabnya. Error tanpa `structuredContent` direject codemode dan payloadnya hilang.
+3. `throw` hanya untuk pelanggaran input/internal yang tidak punya data; kegagalan berdata → `return` dengan `isError: true` + `structuredContent`.
+4. `details` hanya untuk render TUI. Apa pun yang mungkin dibranching script (route, indeks, status, `reason`, jumlah) wajib ada di `structuredContent`.
+
+### Exposure & guideline
+5. Tool yang butuh user/UI: `exposure: "model-only"` + guard `ctx.hasUI`, tanpa jalur codemode. Tool kecil dan sering dipakai tetap `direct`; `codemode`/`deferred` hanya untuk set besar atau MCP.
+6. `promptGuidelines` satu baris per tool: sebut knob yang wajib di-set pemanggil script (`maxRows`, `maxChars`, `page`) dan perilaku khusus (lock, destruktif, jangan di-batch).
+
+### Budget output
+7. Tool yang bisa mengembalikan banyak baris/teks wajib punya knob pembatas: default konservatif, clamp eksplisit (mis. 1..1000), diterapkan di `execute` (bukan `renderResult`), total di `structuredContent`, dan keterangan truncation di `content`. Default yang aman untuk TUI bisa melebihi budget codemode (10k token; truncation menyimpan head+tail).
+8. Output gambar berupa blok image, bukan base64 di `text()`.
+
+### Cancellation & concurrency
+9. Tool dengan I/O jaringan, spawn, atau proses eksternal wajib memakai `signal`; jangan menamai parameter `_signal` untuk tool seperti itu.
+10. Tool yang tidak boleh bersamaan (state mutable, spawn, file lock) wajib `executionMode: "sequential"` dan tidak boleh ditawari helper fan-out paralel. Tool ber-lock/destruktif wajib menyatakan konsekuensinya di guideline dan mengembalikan status terstruktur, bukan teks.
+
+### Side effect & verifikasi
+11. `annotations` wajib akurat (`readOnlyHint` untuk baca, `destructiveHint`/`idempotentHint` untuk tulis). Tool tulis: validasi → probe → persist, tolak kredensial tak terjangkau.
+12. Setiap tool baru wajib diuji lewat codemode pada jalur sukses dan gagal; catat resolve/reject beserta payload-nya.
+
+## Konvensi Detail (rujukan; jangan diduplikasi di sini)
+- `.pi/skills/typescript/SKILL.md` — konvensi TypeScript kode extension (tipe, narrowing, parsing di batas, uji); baca sebelum menulis atau mengubah `.ts`.
+- `agent/prompts/simplify-changes.md` — penyederhanaan workpackage: higiene komentar, approval gate, validasi; jalankan setiap workpackage selesai.
+- `.pi/skills/skill-diet/SKILL.md` — menjaga skill & prompt tetap ringkas dan benar; panggil eksplisit (`disable-model-invocation`) sebelum mengubah skill.
+- Skill dan prompt ada di scope user (`agent/skills/`, `agent/prompts/`) atau project (`.pi/skills/`, `.pi/prompts/`); yang project hanya aktif setelah project trust.
+
 ## Git Rules
 1. Jangan pernah push atau lakukan operasi git apapun kecuali diminta atau atas izin eksplisit dari user.

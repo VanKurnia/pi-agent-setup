@@ -1,5 +1,6 @@
-/** Schemas and result shape for the `decide` tool. Mirrors pi's `ClassifierContext` contract. */
+/** Schemas and result shape for the `decide` tool, mirroring pi's `ClassifierContext` contract. */
 
+import type { JsonObject } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
 
 const question = Type.Union([
@@ -22,8 +23,28 @@ const question = Type.Union([
     }),
 ]);
 
+const answer = Type.Union([
+    Type.Object({
+        type: Type.Literal("choice"),
+        choice: Type.String(),
+        probabilities: Type.Record(Type.String(), Type.Number()),
+        confidence: Type.Number(),
+    }),
+    Type.Object({
+        type: Type.Literal("score"),
+        score: Type.Number(),
+        confidence: Type.Number(),
+    }),
+    Type.Object({
+        type: Type.Literal("bool"),
+        probability: Type.Number(),
+    }),
+]);
+
 export const decideParameters = Type.Object({
-    state: Type.Record(Type.String(), Type.Unknown(), {
+    state: Type.Unsafe<JsonObject>({
+        type: "object",
+        additionalProperties: true,
         description: "The JSON state to judge.",
     }),
     questions: Type.Record(Type.String(), question, {
@@ -36,27 +57,21 @@ export const decideParameters = Type.Object({
     ),
 });
 
-export type DecideParams = Static<typeof decideParameters>;
-
-export type DecideAttempt = { provider: string; model: string; error: string };
-
-export type DecideOutput = {
-    ok: boolean;
-    provider?: string;
-    model?: string;
-    answers?: Record<string, unknown>;
-    usage?: unknown;
-    /** Every model tried before the answering one, in order. Empty means the first candidate worked. */
-    attempts: DecideAttempt[];
-};
-
 export const decideOutputSchema = Type.Object({
-    ok: Type.Boolean(),
-    provider: Type.Optional(Type.String()),
-    model: Type.Optional(Type.String()),
-    answers: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
-    usage: Type.Optional(Type.Unknown()),
+    kind: Type.Union([Type.Literal("answered"), Type.Literal("failed")], {
+        description: "`answered` when a classifier replied, `failed` when every candidate did not.",
+    }),
+    provider: Type.Optional(Type.String({ description: "Provider of the answering model." })),
+    model: Type.Optional(Type.String({ description: "ID of the answering model." })),
+    answers: Type.Optional(Type.Record(Type.String(), answer)),
     attempts: Type.Array(
         Type.Object({ provider: Type.String(), model: Type.String(), error: Type.String() }),
+        {
+            description: "Candidates tried before the answering one, in order.",
+        },
     ),
 });
+
+export type DecideParams = Static<typeof decideParameters>;
+export type DecideOutput = Static<typeof decideOutputSchema>;
+export type DecideAttempt = DecideOutput["attempts"][number];

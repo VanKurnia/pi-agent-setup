@@ -1,108 +1,92 @@
-/**
- * decide — payload behind the `decide` tool.
- *
- * Model choice lives in `agent/ext-config/decide.json`: the pinned model first, then
- * `fallbacks` (`"auto"` walks every classifier whose provider has credentials). A pinned
- * route that is down today — an `ECONNRESET`, a rejected key — is skipped instead of
- * failing the call, so a session never has to probe providers by hand.
- */
+/** The payload behind the `decide` tool: pick a classifier from config, then let pi answer. */
 
-import { readFileSync } from "node:fs";
 import type {
     ClassifierApi,
     ClassifierContext,
     ClassifierModel,
-    ClassifierResult,
     JsonValue,
 } from "@earendil-works/pi-ai";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 
 import { extConfigPath } from "../shared/ext-config.ts";
-import type { DecideOutput, DecideParams } from "./types.ts";
+import { safeReadText } from "../shared/safe-read.ts";
+import type { DecideAttempt, DecideOutput, DecideParams } from "./types.ts";
 
 type Classifier = ClassifierModel<ClassifierApi>;
+type Route = { provider: string; model: string };
 
-/** The slice of `ctx.modelRegistry` this tool needs. `classify()` never rejects. */
-export type DecideRegistry = {
-    findOfType(type: "classifier", provider: string, modelId: string): Classifier | undefined;
-    getAvailableOfType(type: "classifier"): Promise<readonly Classifier[]>;
-    classify(model: Classifier, context: ClassifierContext): Promise<ClassifierResult>;
-};
+function route(value: unknown): Route | undefined {
+    if (typeof value !== "object" || value === null) return undefined;
+    if (!("provider" in value) || typeof value.provider !== "string") return undefined;
+    if (!("model" in value) || typeof value.model !== "string") return undefined;
+    return { provider: value.provider, model: value.model };
+}
 
-type DecideConfig = {
-    provider?: string;
-    model?: string;
-    fallbacks?: "auto" | { provider: string; model: string }[];
-};
-
-function readConfig(): DecideConfig {
+/** The pinned model and its fallbacks; anything unreadable counts as absent. */
+function readConfig(): Record<string, unknown> {
+    const text = safeReadText(extConfigPath("decide.json"));
+    if (text === null) return {};
     try {
-        return JSON.parse(readFileSync(extConfigPath("decide.json"), "utf-8")) as DecideConfig;
+        const parsed: unknown = JSON.parse(text);
+        return typeof parsed === "object" && parsed !== null ? { ...parsed } : {};
     } catch {
         return {};
     }
 }
 
-function id(model: Classifier): string {
-    return `${model.provider}/${model.id}`;
-}
-
-async function candidates(registry: DecideRegistry): Promise<Classifier[]> {
+/** Pinned route first, then its fallbacks; `"auto"` means every classifier with credentials. */
+async function candidates(registry: ModelRegistry): Promise<Classifier[]> {
     const config = readConfig();
+    const pinned = route(config);
+    const fallbacks = Array.isArray(config.fallbacks) ? config.fallbacks : "auto";
+
     const found: (Classifier | undefined)[] = [];
-
-    if (config.provider && config.model) {
-        found.push(registry.findOfType("classifier", config.provider, config.model));
-    }
-
-    const fallbacks = config.fallbacks ?? "auto";
+    if (pinned) found.push(registry.findOfType("classifier", pinned.provider, pinned.model));
     if (fallbacks === "auto") {
         found.push(...(await registry.getAvailableOfType("classifier")));
     } else {
         for (const entry of fallbacks) {
-            found.push(registry.findOfType("classifier", entry.provider, entry.model));
+            const next = route(entry);
+            if (next) found.push(registry.findOfType("classifier", next.provider, next.model));
         }
     }
 
-    const seen = new Set<string>();
-    return found.filter((model): model is Classifier => {
-        if (!model || seen.has(id(model))) return false;
-        seen.add(id(model));
-        return true;
-    });
+    const unique = new Map<string, Classifier>();
+    for (const model of found) {
+        if (model) unique.set(`${model.provider}/${model.id}`, model);
+    }
+    return [...unique.values()];
 }
 
 function toContext(params: DecideParams): ClassifierContext {
-    // `state` is validated as unknown values, `ClassifierContext` wants JSON: the schema
-    // permits only JSON at the tool boundary in practice, so one cast covers it.
-    const context: ClassifierContext = {
-        state: params.state as ClassifierContext["state"],
-        questions: params.questions,
-    };
+    const context: ClassifierContext = { state: params.state, questions: params.questions };
     if (params.images?.length) {
-        context.images = params.images.map((image) => ({ type: "image", ...image }));
+        context.images = params.images.map((image) => ({ ...image, type: "image" }));
     }
     return context;
 }
 
-export async function runDecide(params: DecideParams, registry: DecideRegistry) {
+export async function runDecide(
+    params: DecideParams,
+    registry: ModelRegistry,
+    signal: AbortSignal | undefined,
+) {
     const context = toContext(params);
-    const list = await candidates(registry);
-    const attempts: DecideOutput["attempts"] = [];
+    const attempts: DecideAttempt[] = [];
 
-    for (const model of list) {
-        const result = await registry.classify(model, context);
+    for (const model of await candidates(registry)) {
+        const result = await registry.classify(model, context, { signal });
         if (result.stopReason === "stop") {
             const output: DecideOutput = {
-                ok: true,
+                kind: "answered",
                 provider: model.provider,
                 model: model.id,
                 answers: result.answers,
-                usage: result.usage,
                 attempts,
             };
             return {
                 content: [{ type: "text" as const, text: JSON.stringify(output) }],
-                structuredContent: output as unknown as JsonValue,
+                structuredContent: output as JsonValue,
                 usage: result.usage,
                 details: undefined,
             };
@@ -114,17 +98,17 @@ export async function runDecide(params: DecideParams, registry: DecideRegistry) 
         });
     }
 
-    const output: DecideOutput = { ok: false, attempts };
+    const output: DecideOutput = { kind: "failed", attempts };
     return {
         content: [
             {
                 type: "text" as const,
-                text: list.length
-                    ? `decide: every configured classifier failed — ${attempts.map((a) => `${a.provider}/${a.model}: ${a.error}`).join("; ")}`
+                text: attempts.length
+                    ? `decide: every candidate failed — ${attempts.map((a) => `${a.provider}/${a.model}: ${a.error}`).join("; ")}`
                     : "decide: no classifier is available — pin one in agent/ext-config/decide.json, or authenticate a provider that serves decision models.",
             },
         ],
-        structuredContent: output as unknown as JsonValue,
+        structuredContent: output as JsonValue,
         details: undefined,
         isError: true,
     };
