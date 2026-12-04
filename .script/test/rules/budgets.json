@@ -1,0 +1,38 @@
+{
+    "note": "Measured maxima. The test fails when a number grows; shrink a value only after the code did. A directory missing here is a new extension and gets the defaults below, so the layout rules in AGENTS.md apply to new code without a prose reader.",
+    "defaults": {
+        "tsFiles": 5,
+        "entryLines": 150,
+        "skillBytes": 4000
+    },
+    "extensions": {
+        "artwork-theme": { "tsFiles": 2, "entryLines": 31 },
+        "blackhole": { "tsFiles": 7, "entryLines": 273 },
+        "db-viewer": { "tsFiles": 1, "entryLines": 779 },
+        "decide": { "tsFiles": 3, "entryLines": 36 },
+        "ext-mgr": { "tsFiles": 3, "entryLines": 20 },
+        "herdr-app-subagent": { "tsFiles": 6, "entryLines": 58 },
+        "herdr-filechanges": { "tsFiles": 2, "entryLines": 0 },
+        "herdr-subagents": { "tsFiles": 5, "entryLines": 0 },
+        "pi-speeed": { "tsFiles": 1, "entryLines": 524 },
+        "pi-tool-display": { "tsFiles": 3, "entryLines": 0 },
+        "plan-artifact": { "tsFiles": 2, "entryLines": 0 },
+        "session-mgr": { "tsFiles": 3, "entryLines": 100 },
+        "smart-web-access": { "tsFiles": 8, "entryLines": 223 },
+        "zentui": { "tsFiles": 5, "entryLines": 867 }
+    },
+    "code": {
+        "anyCount": 70,
+        "consoleCount": 16
+    },
+    "skills": {
+        "herdr-tui": { "bytes": 15206 },
+        "improve": { "bytes": 10639 },
+        "daily-report": { "bytes": 9495 },
+        "posting": { "bytes": 6153 },
+        "orchestrator": { "bytes": 3402 },
+        "build-context": { "bytes": 2358 },
+        "grill-me": { "bytes": 1859 },
+        "git": { "bytes": 1851 }
+    }
+}

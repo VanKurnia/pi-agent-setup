@@ -87,3 +87,6 @@ agent/ext-config/db-config.json
 !.husky/
 .husky/_/
 agent/ext-config/session-mgr-settings.json
+
+# Ablation run output (regenerate with .script/eval/ablation/run.mjs)
+.script/eval/ablation/runs/
