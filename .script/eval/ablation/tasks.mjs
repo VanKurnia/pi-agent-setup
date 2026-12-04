@@ -11,7 +11,7 @@ const read = (work, path) => {
 export const tasks = [
     {
         id: "tool-contract",
-        prompt: `Repair the tool in agent/extensions/demo/index.ts so it follows this repo's tool contract. Rename the row knob to maxRows, clamp it to 1..1000, return machine-readable structured output, and report a bad argument as data instead of throwing. There is no node_modules here, so do not run a typecheck; edit the file only.`,
+        prompt: `Repair the tool in agent/extensions/demo/index.ts so it follows this repo's tool contract. Rename the row knob to maxRows, clamp it to 1..1000, return machine-readable structured output, and report a bad argument as data instead of throwing. There is no node_modules here, so do not run a typecheck; run \`node verify.mjs\` until it passes, then stop.`,
         rubric: (work) => {
             const src = read(work, "agent/extensions/demo/index.ts") ?? "";
             const has = (re) => re.test(src);
@@ -31,7 +31,7 @@ export const tasks = [
     },
     {
         id: "new-extension",
-        prompt: `Add a new extension at agent/extensions/announce/index.ts: one file that registers the /announce command and reads its config from the repo's shared config helper. Keep it small. There is no node_modules here, so do not run a typecheck.`,
+        prompt: `Add a new extension at agent/extensions/announce/index.ts: one file that registers the /announce command and reads its config from the repo's shared config helper. Keep it small. There is no node_modules here, so do not run a typecheck; run \`node verify-extension.mjs\` until it passes, then stop.`,
         rubric: (work) => {
             const src = read(work, "agent/extensions/announce/index.ts");
             const dir = join(work, "agent/extensions/announce");

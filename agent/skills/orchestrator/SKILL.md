@@ -1,6 +1,7 @@
 ---
 name: orchestrator
 description: Default session rules for code work — delegating to a subagent vs. acting directly, exploring without burning context, investigating before fixing, and verifying before claiming done. The session baseline; most other skills reference it.
+disable-model-invocation: true
 ---
 
 # Session Orchestration

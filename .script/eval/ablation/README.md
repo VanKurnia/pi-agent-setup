@@ -62,6 +62,34 @@ invocation-only skills stay as user commands.
 
 Next run should score score **and** tokens per run, and use `--runs 5`.
 
+## Run 2 — with the checks inside the fixture
+
+Run 1 measured *text vs nothing*; the fixture shipped no check, so an agent could not
+run what the real repo runs. `fixture/verify.mjs` and `fixture/verify-extension.mjs` now
+mirror `codemode-contract.test.mjs` and `budgets.test.mjs` on one declaration, and both
+task prompts say to run them until they pass. Same 18 sessions:
+
+| Version | Median | Tokens/run | Skills opened |
+| --- | --- | --- | --- |
+| A | 10.0 | 15 445 | `typescript/SKILL.md` |
+| B | 10.0 | **9 131** | none |
+| C | 10.0 | 18 327 | none |
+
+All three reach 10/10 on every task: with a runnable check, the text adds nothing to
+compliance, and C pays for its silence in iterations (2× B's tokens). A costs 6.3 k more
+than B for the same result.
+
+**The task is now saturated and cannot separate B from C.** The pre-registered rule
+therefore resolves to "smallest" again (all tie), which is still the right reading for
+the text question — no version's prose earned its tokens — but the next iteration needs
+a harder task (multi-file change with a real regression, or a task whose check does not
+name every rule) before any further cut is called measured.
+
+What run 2 does settle: deleting process prose from the root instructions is safe once a
+check exists. What it does not settle: whether an agent left alone with no check and no
+text (C) degrades — run 1 said it does, by 1.5–2 points, and that is the only measured
+case for keeping rule text at all.
+
 ## Recurring failure modes → tests, not prose
 
 | Failure seen | Now enforced by |
@@ -71,3 +99,5 @@ Next run should score score **and** tokens per run, and use `--runs 5`.
 | cross-extension runtime import | `.script/test/rules/cross-extension.test.mjs` |
 | broken skill links, unnamed/unbudgeted skills | `.script/test/skills/links.test.mjs` + budgets |
 | a root instruction naming a path that does not exist | `budgets.test.mjs` → `AGENTS.md` path check |
+| a bounded knob (`maxRows`, `maxChars`, …) with no guideline naming it | `.script/test/tools/codemode-contract.test.mjs` |
+| a failing tool whose outputSchema offers no field a script can branch on | same file |

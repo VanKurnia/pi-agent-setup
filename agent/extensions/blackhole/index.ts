@@ -261,7 +261,7 @@ export default function (pi: ExtensionAPI): void {
         promptSnippet:
             "Search your own earlier session history and file write/edit payloads by text or regex",
         promptGuidelines: [
-            "recall: if nothing matches, retry with fewer terms or a different pattern.",
+            "recall: page only advances a truncated result, so never re-run a query for later pages; if nothing matches, retry with fewer terms or a different pattern.",
         ],
         parameters: recallParams,
         outputSchema: recallOutput,

@@ -69,7 +69,7 @@ test("no extension entry file exceeds its line budget", () => {
         const budget = budgets.extensions[name]?.entryLines ?? budgets.defaults.entryLines;
         assert.ok(
             lines.length <= budget,
-            "${name}: index.ts is ${lines.length} lines (budget ${budget}) — move the work behind an await import()",
+            `${name}: index.ts is ${lines.length} lines (budget ${budget}) — move the work behind an await import()`,
         );
     }
 });

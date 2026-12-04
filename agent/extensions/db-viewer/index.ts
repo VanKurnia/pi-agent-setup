@@ -190,7 +190,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
         },
         promptSnippet: "Query a SQLite database file",
         promptGuidelines: [
-            "query_sqlite: writes are blocked; SELECT, SHOW, DESCRIBE, EXPLAIN, PRAGMA, USE and WITH are the only allowed statement heads.",
+            "query_sqlite: maxRows truncates silently — raise it before concluding a table is short; writes are blocked, only SELECT/SHOW/DESCRIBE/EXPLAIN/PRAGMA/USE/WITH run.",
         ],
         parameters: Type.Object({
             dbPath: Type.Optional(
@@ -292,7 +292,7 @@ export default function dbViewerExtension(pi: ExtensionAPI) {
         },
         promptSnippet: "Query a MySQL database",
         promptGuidelines: [
-            "query_mysql: writes are blocked; SELECT, SHOW, DESCRIBE, EXPLAIN, PRAGMA, USE and WITH are the only allowed statement heads.",
+            "query_mysql: maxRows truncates silently — raise it before concluding a table is short; writes are blocked, only SELECT/SHOW/DESCRIBE/EXPLAIN/PRAGMA/USE/WITH run.",
         ],
         parameters: Type.Object({
             connectionString: Type.Optional(

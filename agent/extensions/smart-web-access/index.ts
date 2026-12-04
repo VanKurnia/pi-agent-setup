@@ -136,6 +136,9 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         description:
             "Fetch a URL and return it as readable markdown (html, text, json or raw on request). Extractors add title, author and date when the page publishes them. Does not execute JavaScript.",
         promptSnippet: "Fetch a URL and extract readable content (does not run JavaScript)",
+        promptGuidelines: [
+            "web_fetch: raise maxChars and continue from nextOffset instead of re-fetching a page that was truncated.",
+        ],
         parameters: webFetchParameters,
         outputSchema: webFetchOutputSchema,
 
