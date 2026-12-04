@@ -12,6 +12,7 @@ Skill ini membantu penyusunan laporan harian kerja dalam **Bahasa Indonesia form
 
 - Gunakan Bahasa Indonesia formal dan baku (EYD) untuk seluruh narasi.
 - Istilah teknis, nama `project`, `module`, `field`, `code literal`, dan status pekerjaan wajib menggunakan Bahasa Inggris dan ditulis dalam format `code` (contoh: `email service`, `Assignment`, `toggle`, `backfill db`).
+- Tulis setiap baris agar dipahami orang lain dalam sekali baca: sebut jargon teknis seperlunya, jangan ditumpuk.
 - Status pekerjaan:
   - `Done` — untuk pekerjaan yang telah selesai.
   - `In Progress` — untuk pekerjaan yang sedang berlangsung.

@@ -1,21 +1,14 @@
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { existsSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { VERSION, type ExtensionAPI, type Theme } from "@earendil-works/pi-coding-agent";
 import type { TUI, TuiMouseEvent, TuiMouseEventResult } from "@earendil-works/pi-tui";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 
 type Rgb = [number, number, number];
 
-type HeaderTheme = {
-    fg(name: string, text: string): string;
-    bold(text: string): string;
-    underline(text: string): string;
-};
-
 const ANSI_RESET = "\x1b[0m";
 
-// Official Pi brand colors: coral top bar, blue left pillar, amber right pillar.
 const BRAND_CORAL: Rgb = [228, 138, 122];
 const BRAND_BLUE: Rgb = [79, 142, 179];
 const BRAND_AMBER: Rgb = [234, 182, 93];
@@ -26,13 +19,18 @@ function applyTruecolor([r, g, b]: Rgb, text: string): string {
     return `\x1b[38;2;${r};${g};${b}m${text}${ANSI_RESET}`;
 }
 
-const C12 = applyTruecolor(BRAND_CORAL, "████████████");
-const C4 = applyTruecolor(BRAND_CORAL, "████");
-const B8 = applyTruecolor(BRAND_BLUE, "████████");
-const B4 = applyTruecolor(BRAND_BLUE, "████");
-const A4 = applyTruecolor(BRAND_AMBER, "████");
+const CORAL_12 = applyTruecolor(BRAND_CORAL, "████████████");
+const CORAL_4 = applyTruecolor(BRAND_CORAL, "████");
+const BLUE_8 = applyTruecolor(BRAND_BLUE, "████████");
+const BLUE_4 = applyTruecolor(BRAND_BLUE, "████");
+const AMBER_4 = applyTruecolor(BRAND_AMBER, "████");
 
-const ROW_LINES = [C12, `${B4}    ${C4}`, `${B8}    ${A4}`, `${B4}        ${A4}`];
+const ROW_LINES = [
+    CORAL_12,
+    `${BLUE_4}    ${CORAL_4}`,
+    `${BLUE_8}    ${AMBER_4}`,
+    `${BLUE_4}        ${AMBER_4}`,
+];
 
 // Precomputed 8-line logo (4 rows × 2 vertical scale).
 const LOGO_LINES = ROW_LINES.flatMap((line) => [line, line]);
@@ -67,8 +65,8 @@ function stopWhimsicalTimer(): void {
     }
 }
 
-function renderTaglineLines(width: number, theme: HeaderTheme): string[] {
-    const word = WHIMSICAL_WORDS[whimsicalWordIndex] ?? "yours";
+function renderTaglineLines(width: number, theme: Theme): string[] {
+    const word = WHIMSICAL_WORDS[whimsicalWordIndex];
     const line2 = `${TAGLINE_PREFIX}${theme.underline(
         theme.bold(applyTruecolor(BRAND_CORAL, word)),
     )}${TAGLINE_SUFFIX}`;
@@ -78,17 +76,22 @@ function renderTaglineLines(width: number, theme: HeaderTheme): string[] {
 let promptKind: string | null = null;
 let compactFailedReason: string | null = null;
 
-function createStatusLine(text: string, width: number, theme: HeaderTheme): string {
+function createStatusLine(text: string, width: number, theme: Theme): string {
     return fitLineToWidth(centerLine(theme.fg("warning", text), width), width);
 }
 
-function renderHeaderLines(width: number, theme: HeaderTheme): string[] {
+function renderHeaderLines(width: number, theme: Theme): string[] {
     const logoLines = renderLogoLines(width);
     const taglineLines = renderTaglineLines(width, theme);
 
-    const baseLines = ["", ...logoLines, "", ...taglineLines, ""].map((line) =>
-        fitLineToWidth(line, width),
-    );
+    const baseLines = [
+        "",
+        ...logoLines,
+        centerLine(theme.fg("muted", `v${VERSION}`), width),
+        "",
+        ...taglineLines,
+        "",
+    ].map((line) => fitLineToWidth(line, width));
 
     const statusLines: string[] = [];
     if (promptKind !== null) {
@@ -104,7 +107,7 @@ function renderHeaderLines(width: number, theme: HeaderTheme): string[] {
 
 type EasterEggRunner = (tui: TUI, column: number, row: number) => Promise<void> | void;
 
-let cachedRunner: EasterEggRunner | null | undefined = undefined;
+let cachedRunner: Promise<EasterEggRunner | null> | undefined;
 
 const CHUNK_PREFIXES = ["easter-egg-3d", "pi-logo-animation"] as const;
 
@@ -117,52 +120,47 @@ const DIRECT_TARGETS = [
 function findAnimationFile(): string | null {
     const searchDirs: string[] = [];
     if (process.argv[1]) {
-        const cliDir = path.dirname(path.resolve(process.argv[1]));
-        searchDirs.push(cliDir, path.resolve(cliDir, ".."));
+        const cliDir = dirname(resolve(process.argv[1]));
+        searchDirs.push(cliDir, resolve(cliDir, ".."));
     }
-    try {
-        const resolved = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
-        searchDirs.push(path.dirname(resolved));
-    } catch {
-        /* ignore resolution failure */
-    }
+    const packageEntry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+    searchDirs.push(dirname(packageEntry));
 
     for (const dir of searchDirs) {
         // Bundled chunks are checked first so we connect to the active host bundle graph.
-        for (const chunksDir of [path.join(dir, "chunks"), path.join(dir, "bundle/chunks")]) {
-            if (!fs.existsSync(chunksDir)) continue;
+        for (const chunksDir of [join(dir, "chunks"), join(dir, "bundle/chunks")]) {
+            if (!existsSync(chunksDir)) continue;
             for (const prefix of CHUNK_PREFIXES) {
-                const chunk = fs
-                    .readdirSync(chunksDir)
-                    .find((f) => f.startsWith(prefix) && f.endsWith(".js"));
-                if (chunk) return path.join(chunksDir, chunk);
+                const chunk = readdirSync(chunksDir).find(
+                    (f) => f.startsWith(prefix) && f.endsWith(".js"),
+                );
+                if (chunk) return join(chunksDir, chunk);
             }
         }
 
         for (const target of DIRECT_TARGETS) {
-            const file = path.join(dir, target);
-            if (fs.existsSync(file)) return file;
+            const file = join(dir, target);
+            if (existsSync(file)) return file;
         }
     }
     return null;
 }
 
-function getScreenLines(tui: TUI): readonly string[] {
+/** The compiled host embeds its own pi-tui copy, so `TuiAltScreen` cannot be matched with `instanceof`. */
+function getScreenLines(tui: TUI): string[] {
     return "getScreenLines" in tui && typeof tui.getScreenLines === "function"
         ? (tui.getScreenLines() as string[])
         : [];
 }
 
-async function loadAnimationRunner(): Promise<EasterEggRunner | null> {
-    if (cachedRunner !== undefined) {
-        return cachedRunner;
-    }
+function loadAnimationRunner(): Promise<EasterEggRunner | null> {
+    cachedRunner ??= resolveAnimationRunner();
+    return cachedRunner;
+}
 
+async function resolveAnimationRunner(): Promise<EasterEggRunner | null> {
     const file = findAnimationFile();
-    if (!file) {
-        cachedRunner = null;
-        return null;
-    }
+    if (!file) return null;
 
     try {
         const mod = (await import(pathToFileURL(file).href)) as {
@@ -181,14 +179,16 @@ async function loadAnimationRunner(): Promise<EasterEggRunner | null> {
 
         if (typeof mod.playEasterEgg3d === "function") {
             const playFn = mod.playEasterEgg3d;
-            cachedRunner = (tui, col, row) =>
+            return (tui, col, row) =>
                 playFn(tui, getScreenLines(tui), { kind: "pi-logo", column: col, row: row });
-        } else if (typeof mod.playPiLogo3d === "function") {
+        }
+        if (typeof mod.playPiLogo3d === "function") {
             const playFn = mod.playPiLogo3d;
-            cachedRunner = (tui, col, row) => playFn(tui, col, row);
-        } else if (typeof mod.playPiLogoAnimation === "function") {
+            return (tui, col, row) => playFn(tui, col, row);
+        }
+        if (typeof mod.playPiLogoAnimation === "function") {
             const playFn = mod.playPiLogoAnimation;
-            cachedRunner = (tui, col, row) =>
+            return (tui, col, row) =>
                 playFn.length >= 3
                     ? playFn(tui, col, row)
                     : playFn(tui, {
@@ -196,28 +196,20 @@ async function loadAnimationRunner(): Promise<EasterEggRunner | null> {
                           logoColumn: col,
                           logoRow: row,
                       });
-        } else {
-            cachedRunner = null;
         }
+        return null;
     } catch {
-        cachedRunner = null;
+        return null;
     }
-
-    return cachedRunner;
 }
 
 function playEasterEggAnimation(tui: TUI, logoColumn: number, logoRow: number): void {
     void (async () => {
         try {
             if (tui.hasOverlay()) return;
-
             const runner = await loadAnimationRunner();
-            if (!runner) return;
-
-            await runner(tui, logoColumn, logoRow);
-        } catch {
-            // Silently ignore animation failures
-        }
+            await runner?.(tui, logoColumn, logoRow);
+        } catch {}
     })();
 }
 
@@ -250,6 +242,7 @@ export default function piStartupHeader(pi: ExtensionAPI) {
                 whimsicalWordIndex = (whimsicalWordIndex + 1) % WHIMSICAL_WORDS.length;
                 tui.requestRender();
             }, WHIMSICAL_INTERVAL_MS);
+            whimsicalTimer.unref?.();
 
             return {
                 render(width: number): string[] {
@@ -260,10 +253,7 @@ export default function piStartupHeader(pi: ExtensionAPI) {
                     stopWhimsicalTimer();
                 },
                 handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-                    if (
-                        event.type !== "click" ||
-                        (event.button !== "left" && event.button !== undefined)
-                    ) {
+                    if (event.type !== "click" || event.button !== "left") {
                         return undefined;
                     }
 
