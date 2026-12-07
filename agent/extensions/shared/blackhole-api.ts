@@ -1,8 +1,8 @@
 /**
  * Cross-extension contract for blackhole's snapshot provider.
  *
- * Consumers: `agent/extensions/herdr-subagents/session.ts` (+ legacy `agent/extensions/subagents/src/run.ts`) (parent delegation snapshot),
- * and the fresh-session reap (`herdr-app-subagent/session.ts#clearChildMemory`).
+ * Consumers: the fresh-session reap (`herdr-app-subagent/session.ts#clearChildMemory`) and the
+ * parent delegation snapshot (`herdr-app-subagent/session.ts`).
  * Provider:  `agent/extensions/blackhole/index.ts` (registered in the factory).
  *
  * Backed by globalThis on purpose: pi's extension loader builds one jiti instance

@@ -1,6 +1,7 @@
 import {
     getAgentDir,
     type AgentToolResult,
+    type AgentToolUpdateCallback,
     type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
@@ -167,6 +168,15 @@ export function classifyWait(outcome: WaitOutcome, turnBefore: number): WaitVerd
 }
 
 /**
+ * A blocked child is stuck on a dialog its parent cannot answer. With a human
+ * in front of the UI, that human can clear it in the child's own pane, so one
+ * block is survivable — not two, and never without a UI.
+ */
+export function waitThroughBlock(hasUI: boolean, alreadyExtended: boolean): boolean {
+    return hasUI && !alreadyExtended;
+}
+
+/**
  * The dispatch error message. It names the terminal that was left running so the
  * next call can reuse it instead of paying for another child (see the catch in
  * `runSubagentTool`).
@@ -196,10 +206,14 @@ export function argvFitsTask(argv: readonly string[], task: string): boolean {
     return overhead + task.length + "Task:\n".length <= TASK_ARGV_BUDGET;
 }
 
+/** How long one block may extend the dispatch when a human is there to clear it. */
+const BLOCKED_WAIT_MS = 10 * 60_000;
+
 /** Body of the `subagent` tool. Lazy-loaded: the dispatch machinery stays off the boot path. */
 export async function runSubagentTool(
     params: SubagentParams,
     signal: AbortSignal | undefined,
+    onUpdate: AgentToolUpdateCallback<unknown> | undefined,
     ctx: ExtensionContext,
 ): Promise<AgentToolResult<unknown>> {
     const caller = callerId();
@@ -209,7 +223,7 @@ export async function runSubagentTool(
     ].filter((name): name is string => name !== undefined);
     if (caller === undefined || missing.length > 0) {
         return errorResult(
-            `herdr-subagents needs a herdr-core session; ${missing.join(" and ")} ` +
+            `herdr-app-subagent needs a herdr-core session; ${missing.join(" and ")} ` +
                 `${missing.length === 1 ? "is" : "are"} not set. Start pi from a herdr-core terminal and retry.`,
             "missing-herdr-env",
         );
@@ -461,7 +475,7 @@ export async function runSubagentTool(
         }
         const child: string = terminal;
         const startedAt = Date.now();
-        const deadline = startedAt + 1800000;
+        let deadline = startedAt + 1800000;
         let last: WaitOutcome | undefined;
         const aborted = async (target: string): Promise<AgentToolResult<unknown>> => {
             // Late reply: a turn that ended before the cancel is still an
@@ -503,6 +517,7 @@ export async function runSubagentTool(
         // `done` can satisfy. Each wait is armed with everything left of one
         // budget: a check-in is not a timeout, and a slow child is not a lost one.
         let verdict: WaitVerdict = "waiting";
+        let blockExtended = false;
         for (;;) {
             const remaining = deadline - Date.now();
             if (remaining <= 0) break; // budget spent; verdict stays "waiting"
@@ -518,8 +533,18 @@ export async function runSubagentTool(
             last = raw;
             if (signal?.aborted) return aborted(child);
             verdict = classifyWait(raw, turnBefore);
-            if (verdict !== "waiting") break;
-            // Idle but no turn yet: wait a moment instead of hammering the socket.
+            if (verdict === "blocked") {
+                if (!waitThroughBlock(ctx.hasUI, blockExtended)) break;
+                blockExtended = true;
+                deadline += BLOCKED_WAIT_MS;
+                onUpdate?.({
+                    content: [],
+                    details: { status: "blocked", terminal: child },
+                });
+            } else if (verdict !== "waiting") {
+                break;
+            }
+            // Blocked or idle without a turn yet: wait a moment instead of hammering the socket.
             await new Promise((resolve) => setTimeout(resolve, 1000));
         }
         if (verdict === "blocked") return blockedResult(child, "before finishing");

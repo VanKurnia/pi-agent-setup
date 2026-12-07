@@ -43,9 +43,9 @@ export default function herdrSubagents(pi: ExtensionAPI): void {
         ],
         parameters: subagentParams,
         outputSchema: subagentOutput,
-        async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+        async execute(_toolCallId, params, signal, onUpdate, ctx) {
             const { runSubagentTool } = await import("./tool-body.ts");
-            return runSubagentTool(params, signal, ctx);
+            return runSubagentTool(params, signal, onUpdate, ctx);
         },
     });
     pi.registerCommand("herdr-subagent:settings", {
