@@ -191,6 +191,17 @@ export interface WaitOutcome {
     turn: number;
 }
 
+/** The WaitResult shape, from `terminal.wait` directly or nested under `send`/`run`'s `wait`. */
+export function toWaitOutcome(raw: unknown): WaitOutcome {
+    const reply = asRecord(raw);
+    return {
+        ended: reply?.ended !== false,
+        reason: typeof reply?.reason === "string" ? reply.reason : "unknown",
+        status: typeof reply?.status === "string" ? reply.status : undefined,
+        turn: typeof reply?.turn === "number" ? reply.turn : 0,
+    };
+}
+
 /**
  * Wait until the program stops working. A program that never reported status
  * counts as working until it exits, so this is safe to call right after a
@@ -202,7 +213,7 @@ export async function waitForAgentStatus(
     signal?: AbortSignal,
 ): Promise<WaitOutcome> {
     const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-    const reply = asRecord(
+    return toWaitOutcome(
         await callHerdr(
             "terminal.wait",
             { terminal, caller: callerId(), timeout: seconds },
@@ -210,12 +221,6 @@ export async function waitForAgentStatus(
             signal,
         ),
     );
-    return {
-        ended: reply?.ended !== false,
-        reason: typeof reply?.reason === "string" ? reply.reason : "unknown",
-        status: typeof reply?.status === "string" ? reply.status : undefined,
-        turn: typeof reply?.turn === "number" ? reply.turn : 0,
-    };
 }
 
 /**
@@ -273,11 +278,23 @@ export function getTerminal(terminal: string): Promise<TerminalState> {
     });
 }
 
-/** Paste a task into an idle child and submit it. Use `waitForAgentStatus` for the turn. */
-export async function sendTask(terminal: string, text: string): Promise<void> {
+/** Paste a task into an idle child and submit it; `waitMs` also waits for that turn. */
+export async function sendTask(
+    terminal: string,
+    text: string,
+    options: { waitMs?: number; signal?: AbortSignal } = {},
+): Promise<WaitOutcome | undefined> {
     // Refuses a blocked program, which is what a dispatch wants: an
     // unanswered dialog is reported, never typed over.
-    await callHerdr("terminal.send", { terminal, caller: callerId(), text });
+    const params: Record<string, unknown> = { terminal, caller: callerId(), text };
+    if (options.waitMs !== undefined) {
+        params.wait = true;
+        params.timeout = Math.max(1, Math.ceil(options.waitMs / 1000));
+    }
+    const reply = asRecord(
+        await callHerdr("terminal.send", params, (options.waitMs ?? 0) + 15000, options.signal),
+    );
+    return reply?.wait === undefined || reply.wait === null ? undefined : toWaitOutcome(reply.wait);
 }
 
 /**

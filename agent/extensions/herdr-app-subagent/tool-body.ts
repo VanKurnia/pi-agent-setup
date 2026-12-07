@@ -23,6 +23,7 @@ import {
     sendTask,
     terminalSessionFile,
     waitForAgentStatus,
+    type TerminalSummary,
     type WaitOutcome,
 } from "./herdr.ts";
 import {
@@ -60,7 +61,7 @@ function errorResult(
     text: string,
     reason: string,
     fields: { terminal?: string; session?: string; reused?: boolean } = {},
-    status: "error" | "aborted" | "blocked" | "timeout" = "error",
+    status: "error" | "aborted" | "blocked" | "timeout" | "no-summary" = "error",
 ): AgentToolResult<unknown> {
     return {
         content: [{ type: "text", text }],
@@ -177,6 +178,15 @@ export function waitThroughBlock(hasUI: boolean, alreadyExtended: boolean): bool
 }
 
 /**
+ * A finished child reports `done`, a busy one `working`, a blocked one `blocked`.
+ * The core's own `if` guard cannot express this (it only knows idle|working), and
+ * sending into a `working` child returns the turn that was already running.
+ */
+export function taskDeliverable(status: string | undefined): boolean {
+    return status !== "working" && status !== "blocked";
+}
+
+/**
  * The dispatch error message. It names the terminal that was left running so the
  * next call can reuse it instead of paying for another child (see the catch in
  * `runSubagentTool`).
@@ -208,6 +218,24 @@ export function argvFitsTask(argv: readonly string[], task: string): boolean {
 
 /** How long one block may extend the dispatch when a human is there to clear it. */
 const BLOCKED_WAIT_MS = 10 * 60_000;
+
+/** One answer's budget: the send waits for the turn, and a mislabelled wait gets one more. */
+const ANSWER_WAIT_MS = 15 * 60_000;
+
+/** Only what was appended to the session file after `sizeBefore`, never an older turn. */
+function readTurnSince(sessionFile: string, sizeBefore: number): string | undefined {
+    try {
+        const buffer = fs.readFileSync(sessionFile);
+        if (buffer.length <= sizeBefore) return undefined;
+        return lastAssistantText(buffer.subarray(sizeBefore).toString("utf8"));
+    } catch {
+        return undefined;
+    }
+}
+
+function errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+}
 
 /** Body of the `subagent` tool. Lazy-loaded: the dispatch machinery stays off the boot path. */
 export async function runSubagentTool(
@@ -287,9 +315,7 @@ export async function runSubagentTool(
     let turnBefore = 0;
     // One warm child per agent and folder: a live idle child of this parent
     // takes the next task instead of a new terminal being started.
-    const findReusableChild = async (): Promise<string | undefined> => {
-        if (linked === undefined) return undefined;
-        const children = await listTerminals(labels);
+    const findReusableChild = (children: TerminalSummary[]): string | undefined => {
         const ready = children.filter(
             (child) => child.cwd === cwd && (child.status === "idle" || child.status === "done"),
         );
@@ -297,9 +323,8 @@ export async function runSubagentTool(
     };
     // Leftovers from earlier dispatches outlive their usefulness: keep the
     // child in use and reclaim the idle ones.
-    const pruneIdleSiblings = async (keep: string): Promise<void> => {
-        if (linked === undefined) return;
-        for (const child of await listTerminals(labels)) {
+    const pruneIdleSiblings = async (children: TerminalSummary[], keep: string): Promise<void> => {
+        for (const child of children) {
             if (child.address === keep) continue;
             if (child.status !== "idle" && child.status !== "done") continue;
             try {
@@ -315,17 +340,10 @@ export async function runSubagentTool(
             : findAgentSessionFile(linked.groupDir, agent.name, cwd, parent, onNames);
     /** Only what this dispatch appended to the session file, never an older turn. */
     const readOurTurn = (): { text: string; session: string } | undefined => {
-        if (sessionFile === undefined) return undefined;
-        let buffer: Buffer;
-        try {
-            buffer = fs.readFileSync(sessionFile);
-        } catch {
-            return undefined;
-        }
-        if (buffer.length <= sizeBefore) return undefined;
-        const tail = buffer.subarray(sizeBefore).toString("utf8");
-        const text = lastAssistantText(tail);
-        return text === undefined ? undefined : { text, session: sessionFile };
+        const file = sessionFile;
+        if (file === undefined) return undefined;
+        const text = readTurnSince(file, sizeBefore);
+        return text === undefined ? undefined : { text, session: file };
     };
     // The snapshot reads only frozen parent state, so it is built before the
     // lock is taken and never holds up a concurrent dispatch.
@@ -417,14 +435,16 @@ export async function runSubagentTool(
                 }
             }
             if (linked !== undefined) {
-                const reusable = await findReusableChild();
+                // One list for both the reuse lookup and the reaping below.
+                const children = await listTerminals(labels);
+                const reusable = findReusableChild(children);
                 if (reusable !== undefined) {
                     // Hand the task to the warm child: same process, same
                     // context, no boot and no extra terminal.
                     const childSession = await terminalSessionFile(reusable);
                     sessionFile = childSession ?? lookupSessionFile();
                     if (sessionFile !== undefined) sizeBefore = fs.statSync(sessionFile).size;
-                    await pruneIdleSiblings(reusable);
+                    await pruneIdleSiblings(children, reusable);
                     turnBefore = (await getTerminal(reusable)).turn;
                     await sendTask(reusable, `Task:\n${task}`);
                     terminal = reusable;
@@ -461,7 +481,7 @@ export async function runSubagentTool(
                 sizeBefore = fs.statSync(sessionFile).size;
                 terminal = await launch(createdSession);
                 turnBefore = (await getTerminal(terminal)).turn;
-                await pruneIdleSiblings(terminal);
+                await pruneIdleSiblings(await listTerminals(labels), terminal);
             } else if (linked === undefined) {
                 sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), "herdr-subagent-"));
                 terminal = await launch(false);
@@ -621,7 +641,7 @@ export async function runSubagentTool(
             },
         };
     } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
+        const message = errorMessage(err);
         // The child may already hold the answer. Never reclaim on an unexpected
         // error: a `fresh: false` dispatch reuses it (findReusableChild), while the
         // default dispatch discards it.
@@ -635,4 +655,102 @@ export async function runSubagentTool(
             },
         );
     }
+}
+
+export interface AnswerParams {
+    terminal: string;
+    task: string;
+}
+
+/** Body of the `subagent_answer` tool: one message to a live child, one RPC. */
+export async function runAnswerTool(
+    params: AnswerParams,
+    signal: AbortSignal | undefined,
+): Promise<AgentToolResult<unknown>> {
+    const caller = callerId();
+    if (caller === undefined || process.env.HC_TERMINAL_SOCKET === undefined) {
+        return errorResult(
+            "subagent_answer needs a herdr-core session: HC_TERMINAL_ID and HC_TERMINAL_SOCKET must be set.",
+            "missing-herdr-env",
+        );
+    }
+    // Trust boundary: only a child this session started is addressable.
+    const children = await listTerminals({ "subagent.parent": caller });
+    if (!children.some((child) => child.address === params.terminal)) {
+        return errorResult(
+            `subagent_answer: ${params.terminal} is not a child of this session.`,
+            "not-a-child",
+        );
+    }
+    const state = await getTerminal(params.terminal);
+    if (!taskDeliverable(state.status)) {
+        const blocked = state.status === "blocked";
+        return errorResult(
+            `subagent_answer: ${params.terminal} is ${state.status} — nothing was sent.${await readAgentTail(params.terminal)}`,
+            blocked ? "blocked" : "busy",
+            { terminal: params.terminal },
+            blocked ? "blocked" : "error",
+        );
+    }
+    const sessionFile = await terminalSessionFile(params.terminal);
+    if (sessionFile === undefined) {
+        return errorResult(
+            `subagent_answer: ${params.terminal} was not started with --session, so its reply cannot be read.`,
+            "no-session",
+            { terminal: params.terminal },
+        );
+    }
+    const sizeBefore = fs.statSync(sessionFile).size;
+    let sent: WaitOutcome | undefined;
+    try {
+        sent = await sendTask(params.terminal, params.task, { waitMs: ANSWER_WAIT_MS, signal });
+    } catch (error) {
+        // Delivery can fail after the status read: the child may have finished, or
+        // the call was cancelled.
+        return errorResult(
+            `subagent_answer: ${params.terminal} did not accept the message — ${errorMessage(error)}.`,
+            "send-failed",
+            { terminal: params.terminal, session: sessionFile },
+        );
+    }
+    // The pre-send turn is the only baseline read strictly before the task, so a turn
+    // that ends afterwards always exceeds it. The protocol can also label a delivered
+    // send `not_started`, so a non-final verdict gets one wait, never a resend.
+    let verdict = sent === undefined ? "waiting" : classifyWait(sent, state.turn);
+    if (verdict === "waiting" || verdict === "not-started") {
+        verdict = classifyWait(
+            await waitForAgentStatus(params.terminal, ANSWER_WAIT_MS, signal),
+            state.turn,
+        );
+    }
+    if (verdict !== "done") {
+        return verdict === "blocked"
+            ? blockedResult(params.terminal, "while answering")
+            : errorResult(
+                  `subagent_answer: ${params.terminal} ended as ${verdict} — dispatch again with fresh:false to collect it.`,
+                  verdict,
+                  { terminal: params.terminal, session: sessionFile },
+                  verdict === "exited" ? "error" : "timeout",
+              );
+    }
+    const text = readTurnSince(sessionFile, sizeBefore);
+    if (text === undefined) {
+        return errorResult(
+            `subagent_answer: ${params.terminal} finished without a text summary (session ${sessionFile}).`,
+            "no-summary",
+            { terminal: params.terminal, session: sessionFile },
+            "no-summary",
+        );
+    }
+    return {
+        content: [{ type: "text", text }],
+        structuredContent: {
+            status: "done",
+            text,
+            terminal: params.terminal,
+            session: sessionFile,
+            reused: true,
+        },
+        details: { mode: "answer", terminal: params.terminal, session: sessionFile },
+    };
 }

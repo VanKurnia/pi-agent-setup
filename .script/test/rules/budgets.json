@@ -11,7 +11,7 @@
         "db-viewer": { "tsFiles": 1, "entryLines": 779 },
         "decide": { "tsFiles": 3, "entryLines": 36 },
         "ext-mgr": { "tsFiles": 3, "entryLines": 20 },
-        "herdr-app-subagent": { "tsFiles": 6, "entryLines": 58 },
+        "herdr-app-subagent": { "tsFiles": 6, "entryLines": 81 },
         "herdr-filechanges": { "tsFiles": 2, "entryLines": 0 },
         "pi-speeed": { "tsFiles": 1, "entryLines": 524 },
         "pi-tool-display": { "tsFiles": 3, "entryLines": 0 },

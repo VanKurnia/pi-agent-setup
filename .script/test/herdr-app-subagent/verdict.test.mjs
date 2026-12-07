@@ -27,7 +27,7 @@ function captureTool() {
     let captured;
     const pi = {
         registerTool: (tool) => {
-            captured = tool;
+            if (tool.name === "subagent") captured = tool;
         },
         registerCommand: () => {},
     };

@@ -12,7 +12,7 @@ export const entries = {
     "agent/extensions/ninerouter.js": ["ninerouter_web_search", "ninerouter_web_fetch"],
     "agent/extensions/session-mgr/index.js": ["rename_session"],
     "agent/extensions/smart-web-access/index.js": ["web_search", "web_fetch"],
-    "agent/extensions/herdr-app-subagent/index.js": ["subagent"],
+    "agent/extensions/herdr-app-subagent/index.js": ["subagent", "subagent_answer"],
 };
 
 // An entry is live when pi would load it: its `.ts` source still exists. Toggling an

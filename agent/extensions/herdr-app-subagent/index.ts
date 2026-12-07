@@ -16,6 +16,13 @@ export const subagentParams = Type.Object({
 
 export type SubagentParams = Static<typeof subagentParams>;
 
+/** Inputs of `subagent_answer`: one message to one child this session started. */
+export const answerParams = Type.Object({
+    terminal: Type.String({ description: "The child's herdr terminal address." }),
+    task: Type.String({ description: "What to tell that child, in one message." }),
+});
+export type AnswerParams = Static<typeof answerParams>;
+
 /** The tool's result contract. `text` mirrors `content`, which scripts no longer receive. */
 export const subagentOutput = Type.Object({
     status: StringEnum(["done", "aborted", "blocked", "timeout", "no-summary", "error"] as const, {
@@ -46,6 +53,22 @@ export default function herdrSubagents(pi: ExtensionAPI): void {
         async execute(_toolCallId, params, signal, onUpdate, ctx) {
             const { runSubagentTool } = await import("./tool-body.ts");
             return runSubagentTool(params, signal, onUpdate, ctx);
+        },
+    });
+    pi.registerTool({
+        name: "subagent_answer",
+        label: "Answer subagent",
+        description:
+            "Send one message to a subagent child you already started, and return only its reply.",
+        promptSnippet: "Answer a live subagent child and collect its turn",
+        promptGuidelines: [
+            "subagent_answer: send only to a child this session started; it refuses a busy or blocked child.",
+        ],
+        parameters: answerParams,
+        outputSchema: subagentOutput,
+        async execute(_toolCallId, params, signal, _onUpdate) {
+            const { runAnswerTool } = await import("./tool-body.ts");
+            return runAnswerTool(params, signal);
         },
     });
     pi.registerCommand("herdr-subagent:settings", {
