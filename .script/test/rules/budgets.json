@@ -26,6 +26,7 @@
         "consoleCount": 16
     },
     "skills": {
+        "herdr-core": { "bytes": 23043 },
         "herdr-tui": { "bytes": 15206 },
         "improve": { "bytes": 10639 },
         "daily-report": { "bytes": 9495 },
