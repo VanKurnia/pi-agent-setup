@@ -10,14 +10,18 @@ import {
     Container,
     Editor,
     Key,
-    SelectList,
     Spacer,
     Text,
     type AutocompleteProvider,
+    type Component,
     type EditorTheme,
     type SelectListTheme,
     type TUI,
+    getSelectPageIndex,
     matchesKey,
+    truncateToWidth,
+    visibleWidth,
+    wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
@@ -74,7 +78,7 @@ interface AskUserQuestionResultDetails {
 const OptionSchema = Type.Object({
     label: Type.String({
         description:
-            'Display label for the option (max 50 chars — longer labels overflow in interactive UI). If you recommend an option, place it first and append "(Recommended)" to the label.',
+            'Display label for the option, shown on its own line and wrapped when long. If you recommend an option, place it first and append "(Recommended)" to the label.',
     }),
     value: Type.Optional(
         Type.String({
@@ -144,8 +148,207 @@ function createListTheme(theme: Theme): SelectListTheme {
     return createEditorTheme(theme).selectList;
 }
 
-/** Rows a list shows before it starts scrolling through the selection. */
-const MAX_VISIBLE_ROWS = 14;
+/** Items a list shows at most, before it scrolls through the selection. */
+const MAX_VISIBLE_ROWS = 10;
+/** Default line budget, until the dialog reports the terminal height. */
+const DEFAULT_LIST_LINES = MAX_VISIBLE_ROWS * 2;
+/** Lines either column of a row may take before it is ellipsized. */
+const MAX_ROW_LINES = 2;
+/** Smallest list window worth drawing: two rows plus the scroll indicator. */
+const MIN_LIST_LINES = MAX_ROW_LINES * 2 + 1;
+/** The invisible vertical separator between the marker column and the text column. */
+const COLUMN_GAP = "  ";
+
+/** One row: an aligned marker column, then the label with its description below it. */
+interface ListRow {
+    value: string;
+    /** Left column, kept aligned across rows: an option number, a checkbox, or a glyph. */
+    marker: string;
+    label: string;
+    description?: string;
+}
+
+/**
+ * Two columns: an aligned marker (number, checkbox) and the text next to it.
+ *
+ * `SelectList` lays a label and its description out side by side, clamped to a fixed 32-column
+ * primary column, so a longer label is cut off mid-word to make room. This list instead keeps a
+ * narrow marker column, gives the label the rest of the width, wraps it rather than truncating, and
+ * puts the description on the lines below it.
+ */
+class TwoLineList {
+    private rows: ListRow[];
+    private maxLines = DEFAULT_LIST_LINES;
+    private theme: SelectListTheme;
+    private keybindings: KeybindingsManager;
+    private selectedIndex = 0;
+
+    onSelect?: (row: ListRow) => void;
+    onCancel?: () => void;
+    onSelectionChange?: (row: ListRow) => void;
+
+    constructor(rows: ListRow[], theme: SelectListTheme, keybindings: KeybindingsManager) {
+        this.rows = rows;
+        this.theme = theme;
+        this.keybindings = keybindings;
+    }
+
+    /** Lines the visible rows may occupy; the window scrolls when the rows do not fit. */
+    setMaxLines(maxLines: number): void {
+        this.maxLines = Math.max(MIN_LIST_LINES, maxLines);
+    }
+
+    invalidate(): void {}
+
+    getSelectedItem(): ListRow | null {
+        return this.rows[this.selectedIndex] ?? null;
+    }
+
+    setSelectedIndex(index: number): void {
+        this.selectedIndex = Math.max(0, Math.min(index, this.rows.length - 1));
+    }
+
+    render(width: number): string[] {
+        if (this.rows.length === 0) {
+            return [this.theme.noMatch("  No matching commands")];
+        }
+
+        const markerWidth = this.markerColumnWidth();
+        const heights = this.rows.map(
+            (row) => this.renderRow(row, false, width, markerWidth).length,
+        );
+        const { startIndex, endIndex } = this.visibleRange(heights);
+
+        const lines: string[] = [];
+        for (let index = startIndex; index < endIndex; index++) {
+            const row = this.rows[index];
+            if (!row) continue;
+            lines.push(...this.renderRow(row, index === this.selectedIndex, width, markerWidth));
+        }
+
+        if (startIndex > 0 || endIndex < this.rows.length) {
+            lines.push(
+                this.theme.scrollInfo(
+                    truncateToWidth(
+                        `  (${this.selectedIndex + 1}/${this.rows.length})`,
+                        Math.max(1, width - 2),
+                        "",
+                    ),
+                ),
+            );
+        }
+
+        return lines;
+    }
+
+    /** Every marker column is as wide as the widest marker, so the text starts at one column. */
+    private markerColumnWidth(): number {
+        return this.rows.reduce((widest, row) => Math.max(widest, visibleWidth(row.marker)), 0);
+    }
+
+    /** Grows a window out from the selection until the next row would exceed the line budget. */
+    private visibleRange(heights: number[]): { startIndex: number; endIndex: number } {
+        const selected = this.selectedIndex;
+        let start = selected;
+        let end = selected + 1;
+        let used = heights[selected] ?? 0;
+        const reserve = this.rows.length > 1 ? 1 : 0;
+
+        let grew = true;
+        while (grew) {
+            grew = false;
+            const room = () => end - start < MAX_VISIBLE_ROWS && used + reserve < this.maxLines;
+            const next = end < this.rows.length ? heights[end] : undefined;
+            if (next !== undefined && room() && used + next + reserve <= this.maxLines) {
+                used += next;
+                end += 1;
+                grew = true;
+            }
+            const previous = start > 0 ? heights[start - 1] : undefined;
+            if (previous !== undefined && room() && used + previous + reserve <= this.maxLines) {
+                used += previous;
+                start -= 1;
+                grew = true;
+            }
+        }
+
+        return { startIndex: start, endIndex: end };
+    }
+
+    handleInput(data: string): void {
+        if (this.rows.length === 0) return;
+
+        const pageIndex = getSelectPageIndex(
+            this.keybindings,
+            data,
+            this.selectedIndex,
+            this.rows.length,
+            MAX_VISIBLE_ROWS,
+        );
+
+        if (this.keybindings.matches(data, "tui.select.up")) {
+            this.moveTo(this.selectedIndex === 0 ? this.rows.length - 1 : this.selectedIndex - 1);
+        } else if (this.keybindings.matches(data, "tui.select.down")) {
+            this.moveTo(this.selectedIndex === this.rows.length - 1 ? 0 : this.selectedIndex + 1);
+        } else if (pageIndex !== undefined) {
+            this.moveTo(pageIndex);
+        } else if (this.keybindings.matches(data, "tui.select.confirm")) {
+            const row = this.getSelectedItem();
+            if (row) this.onSelect?.(row);
+        } else if (this.keybindings.matches(data, "tui.select.cancel")) {
+            this.onCancel?.();
+        }
+    }
+
+    private moveTo(index: number): void {
+        if (index === this.selectedIndex) return;
+        this.selectedIndex = index;
+        const row = this.getSelectedItem();
+        if (row) this.onSelectionChange?.(row);
+    }
+
+    private renderRow(
+        row: ListRow,
+        isSelected: boolean,
+        width: number,
+        markerWidth: number,
+    ): string[] {
+        const arrow = isSelected ? "→ " : "  ";
+        const marker = row.marker + " ".repeat(Math.max(0, markerWidth - visibleWidth(row.marker)));
+        const lead = arrow + marker + COLUMN_GAP;
+        const textWidth = Math.max(1, width - visibleWidth(lead));
+        const indent = " ".repeat(visibleWidth(lead));
+        const paint = (text: string) =>
+            isSelected ? this.theme.selectedText(text) : this.theme.description(text);
+
+        const lines = wrapCapped(row.label || row.value, textWidth).map((line, index) => {
+            const text = (index === 0 ? lead : indent) + line;
+            return isSelected ? this.theme.selectedText(text) : text;
+        });
+
+        if (row.description) {
+            for (const line of wrapCapped(row.description, textWidth)) {
+                lines.push(paint(indent + line));
+            }
+        }
+
+        return lines;
+    }
+}
+
+/** Wraps to `width`, keeping at most `MAX_ROW_LINES` lines and ellipsizing the last. */
+function wrapCapped(text: string, width: number): string[] {
+    const lines = wrapTextWithAnsi(text, width);
+    if (lines.length <= MAX_ROW_LINES) return lines;
+
+    const capped = lines.slice(0, MAX_ROW_LINES);
+    capped[MAX_ROW_LINES - 1] = truncateToWidth(
+        capped[MAX_ROW_LINES - 1] ?? "",
+        Math.max(1, width - 1),
+        "…",
+    );
+    return capped;
+}
 
 /**
  * Dialog shell: accent frame, question and its details, then the body the caller fills in.
@@ -153,28 +356,38 @@ const MAX_VISIBLE_ROWS = 14;
 function createDialog(theme: Theme, question: string, context: string | undefined) {
     const border = (line: string) => theme.fg("accent", line);
     const container = new Container();
-    container.addChild(new DynamicBorder(border));
-    container.addChild(new Text(theme.fg("text", question), 1, 0));
+
+    const top: Component[] = [
+        new DynamicBorder(border),
+        new Text(theme.fg("text", question), 1, 0),
+    ];
     if (context) {
-        container.addChild(new Spacer(1));
-        container.addChild(new Text(theme.fg("muted", context), 1, 0));
+        top.push(new Spacer(1), new Text(theme.fg("muted", context), 1, 0));
     }
-    container.addChild(new Spacer(1));
+    top.push(new Spacer(1));
 
     const body = new Container();
-    container.addChild(body);
-
     const footer = new Text("", 1, 0);
-    container.addChild(new Spacer(1));
-    container.addChild(footer);
-    container.addChild(new DynamicBorder(border));
+    const bottom: Component[] = [new Spacer(1), footer, new DynamicBorder(border)];
+
+    for (const child of [...top, body, ...bottom]) container.addChild(child);
 
     return {
         body,
         footer,
-        view(handleInput: (data: string) => void) {
+        /** Lines the frame, question and footer take at this width, leaving the rest to the body. */
+        chromeLines(width: number): number {
+            return [...top, ...bottom].reduce(
+                (total, child) => total + child.render(width).length,
+                0,
+            );
+        },
+        view(handleInput: (data: string) => void, prepare?: (width: number) => void) {
             return {
-                render: (width: number) => container.render(width),
+                render: (width: number) => {
+                    prepare?.(width);
+                    return container.render(width);
+                },
                 invalidate: () => container.invalidate(),
                 handleInput,
             };
@@ -336,6 +549,18 @@ async function askFreeText(
     );
 }
 
+/** Lines the dialog body may use: half the terminal, minus the frame and any inline editor. */
+function bodyLineBudget(
+    tui: TUI,
+    dialog: { chromeLines(width: number): number },
+    width: number,
+    inline: Component[] = [],
+): number {
+    const half = Math.floor(tui.terminal.rows / 2);
+    const inlineLines = inline.reduce((total, child) => total + child.render(width).length, 0);
+    return Math.max(MIN_LIST_LINES, half - dialog.chromeLines(width) - inlineLines);
+}
+
 async function askSingleChoice({
     ctx,
     question,
@@ -353,21 +578,24 @@ async function askSingleChoice({
         ...optionItems(options),
         { kind: "other", label: getOtherLabel(options) },
     ];
+    const indexDigits = String(options.length).length;
 
     return ctx.ui.custom(
         (tui, theme, kb, done: (result: AskAnswer | null) => void) => {
             const dialog = createDialog(theme, question, context);
             const editor = createAnswerEditor(tui, theme, autocomplete);
+            const editorLabel = new Text(theme.fg("muted", "Write your custom answer:"), 1, 0);
             let editMode = false;
 
-            const list = new SelectList(
+            const list = new TwoLineList(
                 items.map((item, position) => ({
                     value: String(position),
-                    label: item.kind === "option" ? `${item.index}. ${item.label}` : item.label,
+                    marker: item.kind === "option" ? String(item.index).padStart(indexDigits) : "",
+                    label: item.label,
                     description: item.kind === "option" ? item.description : undefined,
                 })),
-                MAX_VISIBLE_ROWS,
                 createListTheme(theme),
+                kb,
             );
             list.onCancel = () => done(null);
             list.onSelect = (selected) => {
@@ -396,9 +624,7 @@ async function askSingleChoice({
                 dialog.body.clear();
                 dialog.body.addChild(list);
                 if (editMode) {
-                    dialog.body.addChild(
-                        new Text(theme.fg("muted", "Write your custom answer:"), 1, 0),
-                    );
+                    dialog.body.addChild(editorLabel);
                     dialog.body.addChild(editor);
                 }
                 dialog.body.invalidate();
@@ -427,7 +653,11 @@ async function askSingleChoice({
             }
 
             renderBody();
-            return dialog.view(handleInput);
+            return dialog.view(handleInput, (width) => {
+                list.setMaxLines(
+                    bodyLineBudget(tui, dialog, width, editMode ? [editorLabel, editor] : []),
+                );
+            });
         },
         { blocked: { kind: "question", message: question } },
     );
@@ -445,11 +675,13 @@ async function askMultiChoice(
         { kind: "other", label: getOtherLabel(options) },
         { kind: "submit" },
     ];
+    const indexDigits = String(options.length).length;
 
     return ctx.ui.custom(
         (tui, theme, kb, done: (result: AskAnswer[] | null) => void) => {
             const dialog = createDialog(theme, question, context);
             const editor = createAnswerEditor(tui, theme, autocomplete);
+            const editorLabel = new Text(theme.fg("muted", "Write your custom answer:"), 1, 0);
             const checked = new Set<number>();
             let otherAnswer: string | undefined;
             let editMode = false;
@@ -477,30 +709,42 @@ async function askMultiChoice(
                 return sortAnswers(picked);
             }
 
-            function rowLabel(item: MultiChoiceItem): string {
+            function rowMarker(item: MultiChoiceItem): string {
                 switch (item.kind) {
                     case "option":
-                        return `${checked.has(item.index) ? "[x]" : "[ ]"} ${item.index}. ${item.label}`;
+                        return `${checked.has(item.index) ? "[x]" : "[ ]"} ${String(item.index).padStart(indexDigits)}`;
                     case "other":
-                        return otherAnswer === undefined
-                            ? `[ ] ${item.label}`
-                            : `[x] ${item.label} — ${otherAnswer}`;
+                        return otherAnswer === undefined ? "[ ]" : "[x]";
                     case "submit":
-                        return selectedCount() > 0
-                            ? `✓ Submit (${selectedCount()} selected)`
-                            : "○ Submit";
+                        return selectedCount() > 0 ? "✓" : "○";
                 }
             }
 
-            function createList(): SelectList {
-                const next = new SelectList(
+            function rowLabel(item: MultiChoiceItem): string {
+                switch (item.kind) {
+                    case "option":
+                        return item.label;
+                    case "other":
+                        return otherAnswer === undefined
+                            ? item.label
+                            : `${item.label} — ${otherAnswer}`;
+                    case "submit":
+                        return selectedCount() > 0
+                            ? `Submit (${selectedCount()} selected)`
+                            : "Submit";
+                }
+            }
+
+            function createList(): TwoLineList {
+                const next = new TwoLineList(
                     items.map((item, position) => ({
                         value: String(position),
+                        marker: rowMarker(item),
                         label: rowLabel(item),
                         description: item.kind === "option" ? item.description : undefined,
                     })),
-                    MAX_VISIBLE_ROWS,
                     createListTheme(theme),
+                    kb,
                 );
                 next.setSelectedIndex(cursor);
                 next.onCancel = () => done(null);
@@ -542,9 +786,7 @@ async function askMultiChoice(
                 dialog.body.clear();
                 dialog.body.addChild(list);
                 if (editMode) {
-                    dialog.body.addChild(
-                        new Text(theme.fg("muted", "Write your custom answer:"), 1, 0),
-                    );
+                    dialog.body.addChild(editorLabel);
                     dialog.body.addChild(editor);
                 }
                 dialog.body.invalidate();
@@ -590,7 +832,11 @@ async function askMultiChoice(
             }
 
             renderBody();
-            return dialog.view(handleInput);
+            return dialog.view(handleInput, (width) => {
+                list.setMaxLines(
+                    bodyLineBudget(tui, dialog, width, editMode ? [editorLabel, editor] : []),
+                );
+            });
         },
         { blocked: { kind: "question", message: question } },
     );
