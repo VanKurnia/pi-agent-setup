@@ -22,7 +22,7 @@ type SettingsField =
           choices: Array<{ label: string; value: string | boolean }>;
       };
 
-type ModelKey = "model" | "observerModel" | "reflectorModel";
+type ModelKey = "model" | "observerModel" | "reflectorModel" | "dropperModel";
 
 type FieldOf<K extends SettingsField["kind"]> = Extract<SettingsField, { kind: K }>;
 
@@ -34,6 +34,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
     { key: "model", label: "Model (worker fallback)", kind: "model" },
     { key: "observerModel", label: "Observer model", kind: "model" },
     { key: "reflectorModel", label: "Reflector model", kind: "model" },
+    { key: "dropperModel", label: "Dropper model", kind: "model" },
     {
         key: "compaction",
         label: "Compaction trigger",
@@ -86,6 +87,7 @@ const SETTINGS_FIELDS: SettingsField[] = [
         kind: "number",
         max: 1,
     },
+    { key: "dropperPoolFullnessThreshold", label: "Dropper pool fullness", kind: "number", max: 1 },
     { key: "recallResponseMaxChars", label: "Recall response max chars", kind: "number" },
 ];
 

@@ -40,6 +40,9 @@ export interface BlackholeConfig {
     model?: ConfiguredModel;
     observerModel?: ConfiguredModel;
     reflectorModel?: ConfiguredModel;
+    dropperModel?: ConfiguredModel;
+    /** Fraction of the observation pool below which the dropper is never called. */
+    dropperPoolFullnessThreshold?: number;
     recallResponseMaxChars?: number;
 }
 
@@ -54,6 +57,7 @@ export const DEFAULT_CONFIG: BlackholeConfig = {
     observationsPoolTargetTokens: 20000,
     reflectionsPoolMaxTokens: 8000,
     dropperPressureThreshold: 0.7,
+    dropperPoolFullnessThreshold: 0.1,
     observerChunkMaxTokens: 60000,
     recallResponseMaxChars: 4000,
 };

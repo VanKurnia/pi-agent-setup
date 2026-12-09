@@ -17,6 +17,7 @@ produced it — findings, upstream comparison, and the `subagents` blast radius 
 | `index.ts`      | Trigger on `agent_settled`, the `session_before_compact` hook, the `/blackhole-*` commands, the settings editor, and the `recall` tool |
 | `compaction.ts` | Summary composition (`compileVccSummary`), touched-file and commit extraction, token accounting                                        |
 | `om.ts`         | Pending store, observer/reflector/dropper workers, worker renderers, cleanup                                                           |
+| `dropper.ts`    | Dropper prompt, gate, drop cap and ranking (loaded on demand)                                                                          |
 | `config.ts`     | Config load, the merge write behind `/blackhole-model`, and the auto-compaction threshold                                              |
 
 Data flow: a settled agent run may exceed the threshold → `ctx.compact()` → the host asks
@@ -48,8 +49,10 @@ unreadable.
 | `reflectionsPoolMaxTokens`                                          | `8000`        | Render bound for reflections (they otherwise accumulate without bound)   |
 | `observerChunkMaxTokens`                                            | `60000`       | Max tokens per observed chunk                                            |
 | `dropperPressureThreshold`                                          | `0.7`         | Fraction of the observation pool that triggers the dropper               |
+| `dropperPoolFullnessThreshold`                                      | `0.1`         | Pool fullness below which the dropper is never called                    |
 | `recallResponseMaxChars`                                            | `4000`        | Response cap for the `recall` tool                                       |
 | `model` / `observerModel` / `reflectorModel`                        | unset         | Worker models; each falls back to the session model                      |
+| `dropperModel`                                                      | unset         | Model that decides which observations to drop; falls back to `model`     |
 
 The observer's memory preamble is additionally capped at 30 % of `observerChunkMaxTokens`, so a
 large pool cannot inflate every worker call.

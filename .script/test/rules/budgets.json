@@ -7,7 +7,7 @@
     },
     "extensions": {
         "artwork-theme": { "tsFiles": 2, "entryLines": 31 },
-        "blackhole": { "tsFiles": 7, "entryLines": 273 },
+        "blackhole": { "tsFiles": 8, "entryLines": 273 },
         "db-viewer": { "tsFiles": 2, "entryLines": 277 },
         "decide": { "tsFiles": 3, "entryLines": 36 },
         "ext-mgr": { "tsFiles": 3, "entryLines": 20 },

@@ -64,6 +64,10 @@ export interface PendingOMState {
     observerStallCount?: number;
     /** Entry id at the head of the chunk that stalled; a different head resets the counter. */
     observerStallEntryId?: string;
+    /** Entry cursor of the last dropper evaluation, so accumulated data can re-arm it. */
+    lastDropperEntryId?: string;
+    /** Pool identity the dropper last evaluated; an unchanged pool is not re-evaluated. */
+    lastDropperPoolSignature?: string;
 }
 
 const OBSERVATION_RELEVANCES = new Set<ObservationRelevance>(["low", "medium", "high", "critical"]);
@@ -137,6 +141,14 @@ function readStateFile(filePath: string): PendingOMState | undefined {
             observerStallEntryId:
                 typeof parsed.observerStallEntryId === "string"
                     ? parsed.observerStallEntryId
+                    : undefined,
+            lastDropperEntryId:
+                typeof parsed.lastDropperEntryId === "string"
+                    ? parsed.lastDropperEntryId
+                    : undefined,
+            lastDropperPoolSignature:
+                typeof parsed.lastDropperPoolSignature === "string"
+                    ? parsed.lastDropperPoolSignature
                     : undefined,
         };
     } catch {
@@ -689,6 +701,8 @@ export function notifyWorkerAction(
     }
 }
 
+type WorkerName = "observer" | "reflector" | "dropper";
+
 /**
  * Run one background-worker call under the failure guard: a failed or hung call pauses
  * that worker instead of retrying it every turn. Returns the raw reply, or undefined when
@@ -697,7 +711,7 @@ export function notifyWorkerAction(
 async function runWorkerText(
     pi: ExtensionAPI,
     config: BlackholeConfig,
-    name: "observer" | "reflector",
+    name: WorkerName,
     call: () => Promise<AssistantMessage>,
 ): Promise<string | undefined> {
     try {
@@ -813,42 +827,109 @@ async function runReflectorWorker(
     }
 }
 
-function runDropperWorker(
+async function runDropperWorker(
+    ctx: ExtensionContext,
     config: BlackholeConfig,
     pi: ExtensionAPI,
     sessionId: string,
     state: PendingOMState,
-): void {
+    entries: SessionEntry[],
+    observedThisTurn: boolean,
+    reflectedThisTurn: boolean,
+): Promise<void> {
     if (isWorkerCoolingDown("dropper")) return;
-    if (state.observations.length === 0 && state.reflections.length === 0) return;
 
-    const totalObsTokens = state.observations.reduce(
-        (sum, o) => sum + estimateTextTokens(o.text),
-        0,
+    // Loaded on demand: a static import would pay for this module at boot, and it only
+    // runs once the pool is under pressure.
+    const dropper = await import("./dropper.ts");
+
+    const poolTokens = state.observations.reduce((sum, o) => sum + estimateTextTokens(o.text), 0);
+    if (state.observations.length === 0) {
+        // A reflections-only overrun is a trim, never a model call.
+        if (trimReflectionPool(state, config) > 0) writePendingState(sessionId, state);
+        return;
+    }
+
+    const signature = dropper.poolSignature(state.observations);
+    const shouldRun = dropper.shouldRunDropper(config, {
+        poolTokens,
+        observedThisTurn,
+        reflectedThisTurn,
+        tokensSinceDrop: calculateTokensAfter(entries, state.lastDropperEntryId),
+        signature,
+        lastSignature: state.lastDropperPoolSignature,
+    });
+    if (!shouldRun) {
+        if (trimReflectionPool(state, config) > 0) writePendingState(sessionId, state);
+        return;
+    }
+
+    const modelTarget = config.dropperModel || config.model;
+    if (!isModelTarget(modelTarget)) {
+        // No model to ask: fall back to the deterministic bound rather than keeping everything.
+        const { droppedObservations, droppedReflections } = trimForDropper(state, config);
+        if (droppedObservations + droppedReflections > 0) writePendingState(sessionId, state);
+        return;
+    }
+
+    const model = ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
+    if (!model) return;
+
+    const maxDrops = dropper.maxDropCountForPool(
+        state.observations,
+        poolTokens,
+        config.observationsPoolMaxTokens ?? 40000,
     );
-    const poolMax = config.observationsPoolMaxTokens ?? 40000;
-    const pressureThreshold = config.dropperPressureThreshold ?? 0.7;
-    const reflectionTokens = state.reflections.reduce(
-        (sum, r) => sum + estimateTextTokens(r.text),
-        0,
+    const coverage = coverageById(state.observations, state.reflections);
+    const prompt = dropper.buildDropperPrompt(
+        config,
+        state.observations,
+        state.reflections,
+        maxDrops,
+        poolTokens,
     );
-    const reflectionBudget = config.reflectionsPoolMaxTokens ?? 8000;
 
-    // Observations are pressure-gated; reflections are trimmed whenever they
-    // exceed their own budget (nothing else ever pruned them).
-    const underPressure = totalObsTokens >= poolMax * pressureThreshold;
-    if (!underPressure && reflectionTokens <= reflectionBudget) return;
+    const reply = await runWorkerText(pi, config, "dropper", () =>
+        ctx.modelRegistry.complete(model, {
+            messages: [
+                { role: "system", content: dropper.DROPPER_SYSTEM, timestamp: Date.now() },
+                { role: "user", content: prompt, timestamp: Date.now() },
+            ],
+        }),
+    );
+    if (reply === undefined) return;
 
-    const { droppedObservations, droppedReflections } = trimForDropper(state, config);
+    const proposed = dropper.parseDropIds(reply, new Set(state.observations.map((o) => o.id)));
+    const selected = dropper.selectDropCandidates(proposed, state.observations, maxDrops, coverage);
+    const drop = new Set(selected);
+    if (drop.size > 0) {
+        state.observations = state.observations.filter((o) => !drop.has(o.id));
+    }
 
-    if (droppedObservations > 0 || droppedReflections > 0) {
-        writePendingState(sessionId, state);
+    state.lastDropperEntryId = entries.at(-1)?.id;
+    // Record the pool this run judged: an untouched pool is not billed again.
+    state.lastDropperPoolSignature = dropper.poolSignature(state.observations);
+
+    const droppedReflections = trimReflectionPool(state, config);
+
+    // A model that keeps answering "keep" cannot push the pool past its ceiling.
+    const remaining = state.observations.reduce((sum, o) => sum + estimateTextTokens(o.text), 0);
+    if (dropper.exceedsHardCeiling(remaining, config)) trimForDropper(state, config);
+
+    writePendingState(sessionId, state);
+
+    if (drop.size > 0 || droppedReflections > 0) {
         if (config.showWorkerMessages !== false) {
             notifyWorkerAction(
                 pi,
                 "dropper",
-                `${ANSI_ORANGE}󰃢${ANSI_RESET} ${ANSI_BLUE}[blackhole:dropper]${ANSI_RESET}${ANSI_WHITE} - pruned ${ANSI_RESET}${ANSI_GREEN}${droppedObservations} observation(s)${ANSI_RESET}${ANSI_WHITE} and ${ANSI_RESET}${ANSI_GREEN}${droppedReflections} reflection(s)${ANSI_RESET}${ANSI_WHITE} (${ANSI_RESET}${ANSI_GREEN}${state.observations.length} / ${state.reflections.length} remaining${ANSI_RESET}${ANSI_WHITE})${ANSI_RESET}`,
-                `${ANSI_WHITE}Pool pressure relieved down to target tokens; ${ANSI_RESET}${ANSI_GREEN}${state.observations.length} active observations${ANSI_RESET}${ANSI_WHITE} preserved.${ANSI_RESET}`,
+                `${ANSI_ORANGE}󰃢${ANSI_RESET} ${ANSI_BLUE}[blackhole:dropper]${ANSI_RESET}${ANSI_WHITE} - dropped ${ANSI_RESET}${ANSI_GREEN}${drop.size} observation(s)${ANSI_RESET}${ANSI_WHITE} and ${ANSI_RESET}${ANSI_GREEN}${droppedReflections} reflection(s)${ANSI_RESET}${ANSI_WHITE} (${ANSI_RESET}${ANSI_GREEN}${state.observations.length} / ${state.reflections.length} remaining${ANSI_RESET}${ANSI_WHITE})${ANSI_RESET}`,
+                selected
+                    .map(
+                        (id) =>
+                            `${ANSI_WHITE}- [${ANSI_ORANGE}${id}${ANSI_WHITE}] [coverage: ${coverage.get(id) ?? "none"}]${ANSI_RESET}`,
+                    )
+                    .join("\n"),
             );
         }
     }
@@ -873,6 +954,7 @@ export async function runBackgroundConsolidation(
 
         const observeThreshold = config.observeAfterTokens ?? 25000;
         const unobservedTokens = calculateTokensAfter(entries, state.lastObservedEntryId);
+        const observationCountBefore = state.observations.length;
 
         // A labelled block: every early exit here skips the observer only, so a chunk that
         // cannot be sent never takes the reflector and the dropper down with it.
@@ -991,8 +1073,20 @@ export async function runBackgroundConsolidation(
         }
 
         // Chained execution of Reflector and Dropper subagents with token cadence gates
+        const observedThisTurn = state.observations.length > observationCountBefore;
+        const reflectionCountBefore = state.reflections.length;
         await runReflectorWorker(ctx, config, pi, sessionId, state, entries);
-        runDropperWorker(config, pi, sessionId, state);
+        const reflectedThisTurn = state.reflections.length > reflectionCountBefore;
+        await runDropperWorker(
+            ctx,
+            config,
+            pi,
+            sessionId,
+            state,
+            entries,
+            observedThisTurn,
+            reflectedThisTurn,
+        );
     } catch {
         // Background errors are non-fatal to user session. Worker-level failures
         // are handled per worker above (cooldown + one notice), so this only
