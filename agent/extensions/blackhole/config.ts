@@ -49,7 +49,7 @@ export const DEFAULT_CONFIG: BlackholeConfig = {
     compactionEngine: "blackhole",
     memory: true,
     observeAfterTokens: 25000,
-    reflectAfterTokens: 80000,
+    reflectAfterTokens: 25000,
     observationsPoolMaxTokens: 40000,
     observationsPoolTargetTokens: 20000,
     reflectionsPoolMaxTokens: 8000,

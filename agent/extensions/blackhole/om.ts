@@ -34,15 +34,24 @@ type Theme = Parameters<MessageRenderer>[2];
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
+export type ObservationRelevance = "low" | "medium" | "high" | "critical";
+export type CoverageTier = "none" | "partial" | "strong";
+
 export interface PendingObservation {
     id: string;
     text: string;
+    /** Entry ids this observation was extracted from; filtered against the chunk it was shown. */
+    sourceEntryIds?: string[];
+    /** Drop resistance, set by the observer. Absent on stores written before this field existed. */
+    relevance?: ObservationRelevance;
     createdAt: number;
 }
 
 export interface PendingReflection {
     id: string;
     text: string;
+    /** Observation ids this reflection was synthesized from — the dropper's coverage evidence. */
+    supportingObservationIds?: string[];
     createdAt: number;
 }
 
@@ -51,6 +60,22 @@ export interface PendingOMState {
     reflections: PendingReflection[];
     lastObservedEntryId?: string;
     lastReflectedEntryId?: string;
+    /** Consecutive observer cycles that extracted nothing from the same chunk head. */
+    observerStallCount?: number;
+    /** Entry id at the head of the chunk that stalled; a different head resets the counter. */
+    observerStallEntryId?: string;
+}
+
+const OBSERVATION_RELEVANCES = new Set<ObservationRelevance>(["low", "medium", "high", "critical"]);
+
+function isRelevance(value: unknown): value is ObservationRelevance {
+    return typeof value === "string" && OBSERVATION_RELEVANCES.has(value as ObservationRelevance);
+}
+
+function stringArray(value: unknown): string[] {
+    return Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === "string")
+        : [];
 }
 
 // ── Storage ─────────────────────────────────────────────────────────────────
@@ -71,9 +96,32 @@ function readStateFile(filePath: string): PendingOMState | undefined {
     if (!existsSync(filePath)) return undefined;
     try {
         const parsed = JSON.parse(readFileSync(filePath, "utf8"));
+        const observations: PendingObservation[] = (
+            Array.isArray(parsed.observations) ? parsed.observations : []
+        )
+            .filter(
+                (item: unknown): item is PendingObservation =>
+                    typeof (item as PendingObservation)?.id === "string",
+            )
+            .map((item: PendingObservation) => ({
+                ...item,
+                sourceEntryIds: stringArray(item.sourceEntryIds),
+                relevance: isRelevance(item.relevance) ? item.relevance : "medium",
+            }));
+        const reflections: PendingReflection[] = (
+            Array.isArray(parsed.reflections) ? parsed.reflections : []
+        )
+            .filter(
+                (item: unknown): item is PendingReflection =>
+                    typeof (item as PendingReflection)?.id === "string",
+            )
+            .map((item: PendingReflection) => ({
+                ...item,
+                supportingObservationIds: stringArray(item.supportingObservationIds),
+            }));
         return {
-            observations: Array.isArray(parsed.observations) ? parsed.observations : [],
-            reflections: Array.isArray(parsed.reflections) ? parsed.reflections : [],
+            observations,
+            reflections,
             lastObservedEntryId:
                 typeof parsed.lastObservedEntryId === "string"
                     ? parsed.lastObservedEntryId
@@ -81,6 +129,14 @@ function readStateFile(filePath: string): PendingOMState | undefined {
             lastReflectedEntryId:
                 typeof parsed.lastReflectedEntryId === "string"
                     ? parsed.lastReflectedEntryId
+                    : undefined,
+            observerStallCount:
+                typeof parsed.observerStallCount === "number"
+                    ? parsed.observerStallCount
+                    : undefined,
+            observerStallEntryId:
+                typeof parsed.observerStallEntryId === "string"
+                    ? parsed.observerStallEntryId
                     : undefined,
         };
     } catch {
@@ -196,6 +252,19 @@ export function trimForDropper(
     };
 }
 
+/** Trim the reflection pool to its own budget; the observations bound is the dropper's job. */
+export function trimReflectionPool(state: PendingOMState, config: BlackholeConfig): number {
+    const budget = config.reflectionsPoolMaxTokens ?? 8000;
+    let tokens = state.reflections.reduce((sum, item) => sum + estimateTextTokens(item.text), 0);
+    let dropped = 0;
+    while (state.reflections.length > 0 && tokens > budget) {
+        tokens -= estimateTextTokens(state.reflections[0].text);
+        state.reflections.shift();
+        dropped++;
+    }
+    return dropped;
+}
+
 /**
  * Re-anchor cursors whose entry id no longer exists in the branch (a compaction
  * rewrote history). Mutates `state`, returns whether anything changed.
@@ -275,7 +344,7 @@ export function calculateTokensAfter(entries: SessionEntry[], cursorId?: string)
 export function formatChunkEntries(
     entries: SessionEntry[],
     maxTokens = 60000,
-): { text: string; lastEntryId?: string } {
+): { text: string; entryIds: string[]; lastEntryId?: string } {
     let totalTokens = 0;
     const kept: SessionEntry[] = [];
     for (let i = entries.length - 1; i >= 0; i--) {
@@ -286,6 +355,7 @@ export function formatChunkEntries(
     }
 
     const blocks: string[] = [];
+    const entryIds: string[] = [];
     for (const entry of kept) {
         if (entry.type !== "message") continue;
         const { role } = entry.message;
@@ -298,9 +368,198 @@ export function formatChunkEntries(
             : content;
         if (text.trim()) {
             blocks.push(`[Source entry id: ${entry.id}]\n[${role.toUpperCase()}]: ${text.trim()}`);
+            entryIds.push(entry.id);
         }
     }
-    return { text: blocks.join("\n\n"), lastEntryId: kept.at(-1)?.id };
+    // `lastEntryId` is the last entry the model could actually see, which is what
+    // the cursor may advance over — not the last entry that was weighed.
+    return { text: blocks.join("\n\n"), entryIds, lastEntryId: entryIds.at(-1) };
+}
+
+// ── Observer/reflector reply protocol ────────────────────────────────────────
+
+export interface ObservationReplyItem {
+    text: string;
+    relevance: ObservationRelevance;
+    sourceEntryIds: string[];
+}
+
+const OBSERVATION_LINE = /^\[(low|medium|high|critical)\]\s*\(src:\s*([^)]*)\)\s*([\s\S]+)$/i;
+const COMPLETE_LINE = /^\[?complete\]?$/i;
+
+/**
+ * Parse an observer reply into observations. Unknown source ids are dropped from an item, never the
+ * item itself, and an item with no valid source id is discarded — coverage must be traceable.
+ */
+export function parseObservationReply(
+    text: string,
+    allowedEntryIds: ReadonlySet<string>,
+): { items: ObservationReplyItem[]; complete: boolean } {
+    const items: ObservationReplyItem[] = [];
+    let complete = false;
+    for (const raw of text.split("\n")) {
+        const line = raw.trim().replace(/^[*-]\s*/, "");
+        if (line.length === 0) continue;
+        if (COMPLETE_LINE.test(line)) {
+            complete = true;
+            continue;
+        }
+        const match = OBSERVATION_LINE.exec(line);
+        if (!match) continue;
+        const sourceEntryIds = match[2]
+            .split(",")
+            .map((id) => id.trim())
+            .filter((id) => allowedEntryIds.has(id));
+        const body = match[3].trim();
+        if (sourceEntryIds.length === 0 || body.length === 0) continue;
+        items.push({
+            text: body,
+            relevance: match[1].toLowerCase() as ObservationRelevance,
+            sourceEntryIds: [...new Set(sourceEntryIds)],
+        });
+    }
+    return { items, complete };
+}
+
+const CITES = /\s*\(cites:\s*([^)]*)\)\s*$/i;
+
+/** Parse a reflector reply: citations are stripped from the text and filtered to known ids. */
+export function parseReflectionReply(
+    text: string,
+    allowedObservationIds: ReadonlySet<string>,
+): { text: string; supportingObservationIds: string[] } | undefined {
+    const line = text.trim().replace(/^[*-]\s*/, "");
+    if (line.length === 0) return undefined;
+    const match = CITES.exec(line);
+    const body = (match ? line.slice(0, match.index) : line).trim();
+    if (body.length === 0) return undefined;
+    const supportingObservationIds = match
+        ? [
+              ...new Set(
+                  match[1]
+                      .split(",")
+                      .map((id) => id.trim())
+                      .filter((id) => allowedObservationIds.has(id)),
+              ),
+          ]
+        : [];
+    return { text: body, supportingObservationIds };
+}
+
+/** How many distinct reflections cite each observation: 0 → none, 1 → partial, 2+ → strong. */
+export function coverageById(
+    observations: readonly PendingObservation[],
+    reflections: readonly PendingReflection[],
+): Map<string, CoverageTier> {
+    const counts = new Map<string, number>();
+    for (const reflection of reflections) {
+        for (const id of new Set(reflection.supportingObservationIds ?? [])) {
+            counts.set(id, (counts.get(id) ?? 0) + 1);
+        }
+    }
+    return new Map(
+        observations.map((observation) => {
+            const cited = counts.get(observation.id) ?? 0;
+            const tier: CoverageTier = cited === 0 ? "none" : cited === 1 ? "partial" : "strong";
+            return [observation.id, tier];
+        }),
+    );
+}
+
+export interface ObserverAdvance {
+    /** Cursor to persist; undefined means "leave the previous cursor in place". */
+    cursor?: string;
+    stallCount: number;
+    stallEntryId?: string;
+    /** True when the whole chunk was skipped after repeated empty extractions. */
+    skipped: boolean;
+}
+
+/** Longest contiguous prefix of `chunkEntryIds` that the reply actually cited. */
+export function contiguousCursor(
+    chunkEntryIds: readonly string[],
+    cited: ReadonlySet<string>,
+    complete: boolean,
+): string | undefined {
+    if (complete) return chunkEntryIds.at(-1);
+    let cursor: string | undefined;
+    for (const id of chunkEntryIds) {
+        if (!cited.has(id)) break;
+        cursor = id;
+    }
+    return cursor;
+}
+
+/**
+ * Decide the next observer cursor. A reply that cites nothing must not move it past unread text;
+ * a chunk that yields nothing three times in a row is skipped loudly instead of being retried for
+ * the rest of the session.
+ */
+export function decideObserverAdvance(input: {
+    chunkEntryIds: readonly string[];
+    cited: ReadonlySet<string>;
+    complete: boolean;
+    stallCount?: number;
+    stallEntryId?: string;
+}): ObserverAdvance {
+    const cursor = contiguousCursor(input.chunkEntryIds, input.cited, input.complete);
+    if (cursor) return { cursor, stallCount: 0, stallEntryId: undefined, skipped: false };
+
+    const head = input.chunkEntryIds[0];
+    const stallCount = input.stallEntryId === head ? (input.stallCount ?? 0) + 1 : 1;
+    if (stallCount >= 3) {
+        return {
+            cursor: input.chunkEntryIds.at(-1),
+            stallCount: 0,
+            stallEntryId: undefined,
+            skipped: true,
+        };
+    }
+    return { stallCount, stallEntryId: head, skipped: false };
+}
+
+/** Observations the reflector has not been given evidence about, oldest first, within a budget. */
+export function uncoveredObservations(
+    state: PendingOMState,
+    maxTokens: number,
+): PendingObservation[] {
+    const covered = coverageById(state.observations, state.reflections);
+    const kept: PendingObservation[] = [];
+    let tokens = 0;
+    for (const observation of state.observations) {
+        if (covered.get(observation.id) !== "none") continue;
+        const cost = estimateTextTokens(observation.text);
+        if (tokens + cost > maxTokens && kept.length > 0) break;
+        tokens += cost;
+        kept.push(observation);
+    }
+    return kept;
+}
+
+/** Smallest chunk worth sending; below this the cycle is skipped instead of dispatched. */
+export const MIN_CHUNK_TOKENS = 2000;
+
+/** Output room reserved per call, capped by the model's own completion limit. */
+export function outputReserveTokens(model: { maxTokens: number }): number {
+    return Math.min(model.maxTokens, 2048);
+}
+
+/**
+ * Token budget for the conversation chunk: the configured cap, shrunk to what the window leaves
+ * after the preamble, the static instruction text and the output reserve.
+ */
+export function chunkTokenBudget(input: {
+    contextWindow?: number;
+    preambleTokens: number;
+    staticTokens: number;
+    configuredMax: number;
+    outputReserve: number;
+}): number {
+    if (!input.contextWindow || input.contextWindow <= 0) return input.configuredMax;
+    return Math.min(
+        input.configuredMax,
+        input.contextWindow - input.preambleTokens - input.staticTokens - input.outputReserve,
+    );
 }
 
 // ── Background Worker Pipeline ──────────────────────────────────────────────
@@ -432,28 +691,47 @@ export function notifyWorkerAction(
 
 /**
  * Run one background-worker call under the failure guard: a failed or hung call pauses
- * that worker instead of retrying it every turn. Returns the parsed bullets, or
- * undefined when the worker was paused.
+ * that worker instead of retrying it every turn. Returns the raw reply, or undefined when
+ * the worker was paused.
  */
-async function runWorkerCall(
+async function runWorkerText(
     pi: ExtensionAPI,
     config: BlackholeConfig,
     name: "observer" | "reflector",
     call: () => Promise<AssistantMessage>,
-): Promise<string[] | undefined> {
+): Promise<string | undefined> {
     try {
         const message = await withTimeout(call, WORKER_TIMEOUT_MS);
         clearWorkerCooldown(name);
-        return contentText(message.content)
-            .split("\n")
-            .map((line) => line.trim().replace(/^[*-]\s*/, ""))
-            .filter((line) => line.length > 10);
+        return contentText(message.content);
     } catch (err) {
         markWorkerFailure(name);
         notifyWorkerFailure(pi, config, name, err);
         return undefined;
     }
 }
+
+/** The observer's static instruction text; a module constant so its token size is measurable. */
+const OBSERVER_INSTRUCTIONS = `Extract 1-3 concise, factual observations from the NEW CONVERSATION CHUNK.
+
+One line per observation, exactly this shape:
+[relevance] (src: entryId, entryId) text
+
+- relevance is one of low, medium, high, critical. Use critical for user constraints, preferences,
+  corrections, or facts that must never be lost.
+- src lists the [Source entry id: ...] labels of the entries that directly support the observation.
+  Never invent ids, and never cite an id that is not in the chunk.
+- text is single-line plain prose.
+- Do not repeat facts already present in CURRENT REFLECTIONS or CURRENT OBSERVATIONS.
+
+The final line of the reply is exactly:
+[complete]
+
+Write it only when the whole chunk has been covered. Omit it when the chunk was only partly
+reviewed, so the rest can be offered again.`;
+
+/** Observation input budget for one reflector call. */
+const REFLECTOR_INPUT_MAX_TOKENS = 8000;
 
 async function runReflectorWorker(
     ctx: ExtensionContext,
@@ -464,36 +742,61 @@ async function runReflectorWorker(
     entries: SessionEntry[],
 ): Promise<void> {
     if (isWorkerCoolingDown("reflector")) return;
-    if (state.observations.length < 4) return;
-    const reflectThreshold = config.reflectAfterTokens ?? 80000;
+    if (state.observations.length === 0) return;
+    const reflectThreshold = config.reflectAfterTokens ?? 25000;
     const tokensSinceReflect = calculateTokensAfter(entries, state.lastReflectedEntryId);
     if (tokensSinceReflect < reflectThreshold) return;
 
     const modelTarget = config.reflectorModel || config.model;
     if (!isModelTarget(modelTarget)) return;
 
-    const unreflected = state.observations.slice(-8);
-    const prompt = `Synthesize these observations into 1 concise, durable high-level reflection:\n${unreflected.map((o) => `- ${o.text}`).join("\n")}`;
+    const candidates = uncoveredObservations(state, REFLECTOR_INPUT_MAX_TOKENS);
+    if (candidates.length === 0) return;
+    // Coverage is evidence, not a quota: a line already cited by a reflection is shown
+    // with its tier so the model does not restate it, and an inflated support list would
+    // make the observations behind it unsafe to drop.
+    const coverage = coverageById(state.observations, state.reflections);
+    const prompt = `Synthesize these observations into 1 concise, durable high-level reflection. Answer in one bullet; end it with (cites: id, id) naming the observations you actually used. It is better to answer (none) than to invent a reflection.\n${candidates
+        .map(
+            (o) =>
+                `- [${o.id}] [${o.relevance ?? "medium"}] [coverage: ${coverage.get(o.id) ?? "none"}] ${o.text}`,
+        )
+        .join("\n")}`;
 
     const model = ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
     if (!model) return;
 
-    const lines = await runWorkerCall(pi, config, "reflector", () =>
+    const reply = await runWorkerText(pi, config, "reflector", () =>
         ctx.modelRegistry.complete(model, {
             messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
         }),
     );
-    if (!lines) return;
+    if (reply === undefined) return;
 
-    const newReflections: PendingReflection[] = [];
-    for (const text of lines) {
-        const item: PendingReflection = { id: observationId(), text, createdAt: Date.now() };
-        state.reflections.push(item);
-        newReflections.push(item);
-    }
+    const parsed = parseReflectionReply(reply, new Set(state.observations.map((o) => o.id)));
+    if (!parsed) return;
 
-    state.lastReflectedEntryId = entries.at(-1)?.id;
+    const newReflections: PendingReflection[] = [
+        {
+            id: observationId(),
+            text: parsed.text,
+            supportingObservationIds: parsed.supportingObservationIds,
+            createdAt: Date.now(),
+        },
+    ];
+    state.reflections.push(newReflections[0]);
 
+    // The cursor moves only over entries the cited observations actually came from: nothing
+    // was reflected about the rest of the branch, so it stays on offer.
+    const citedEntries = new Set(
+        state.observations
+            .filter((o) => parsed.supportingObservationIds.includes(o.id))
+            .flatMap((o) => o.sourceEntryIds ?? []),
+    );
+    const newest = entries.filter((e) => citedEntries.has(e.id)).at(-1);
+    if (newest) state.lastReflectedEntryId = newest.id;
+
+    trimReflectionPool(state, config);
     writePendingState(sessionId, state);
     if (newReflections.length > 0 && config.showWorkerMessages !== false) {
         notifyWorkerAction(
@@ -571,73 +874,119 @@ export async function runBackgroundConsolidation(
         const observeThreshold = config.observeAfterTokens ?? 25000;
         const unobservedTokens = calculateTokensAfter(entries, state.lastObservedEntryId);
 
-        if (!isWorkerCoolingDown("observer") && unobservedTokens >= observeThreshold) {
+        // A labelled block: every early exit here skips the observer only, so a chunk that
+        // cannot be sent never takes the reflector and the dropper down with it.
+        observer: {
+            if (isWorkerCoolingDown("observer")) break observer;
+            if (unobservedTokens < observeThreshold) break observer;
+
             const modelTarget = config.observerModel || config.model;
-            if (isModelTarget(modelTarget)) {
-                let startIndex = -1;
-                if (state.lastObservedEntryId) {
-                    startIndex = entries.findIndex((e) => e.id === state.lastObservedEntryId);
-                    // Belt-and-braces: a vanished anchor must never mean "from the
-                    // start of the branch" (replay would duplicate observations).
-                    if (startIndex === -1) return;
+            if (!isModelTarget(modelTarget)) break observer;
+
+            let startIndex = -1;
+            if (state.lastObservedEntryId) {
+                startIndex = entries.findIndex((e) => e.id === state.lastObservedEntryId);
+                // Belt-and-braces: a vanished anchor must never mean "from the
+                // start of the branch" (replay would duplicate observations).
+                if (startIndex === -1) return;
+            }
+            const unobservedEntries = entries
+                .slice(startIndex + 1)
+                .filter((e) => e.type === "message");
+
+            const preamble = activeMemory(state, config, {
+                observationBudget: Math.floor((config.observerChunkMaxTokens ?? 60000) * 0.3),
+            });
+            const model = ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
+            if (!model) break observer;
+
+            const budget = chunkTokenBudget({
+                contextWindow: model.contextWindow,
+                preambleTokens: estimateTextTokens(
+                    `${preamble.reflections.map((r) => `- ${r.text}`).join("\n")}${preamble.observations.map((o) => `- ${o.text}`).join("\n")}`,
+                ),
+                staticTokens: estimateTextTokens(OBSERVER_INSTRUCTIONS),
+                configuredMax: config.observerChunkMaxTokens ?? 60000,
+                outputReserve: outputReserveTokens(model),
+            });
+            if (budget < MIN_CHUNK_TOKENS) {
+                if (config.showWorkerMessages !== false) {
+                    notifyWorkerAction(
+                        pi,
+                        "observer",
+                        `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped: context window cannot fit a chunk${ANSI_RESET}`,
+                    );
                 }
-                const unobservedEntries = entries
-                    .slice(startIndex + 1)
-                    .filter((e) => e.type === "message");
-                const maxChunkTokens = config.observerChunkMaxTokens ?? 60000;
-                const chunk = formatChunkEntries(unobservedEntries, maxChunkTokens);
+                break observer;
+            }
 
-                if (chunk.text.trim().length >= 50) {
-                    const preamble = activeMemory(state, config, {
-                        observationBudget: Math.floor(
-                            (config.observerChunkMaxTokens ?? 60000) * 0.3,
-                        ),
-                    });
-                    const prompt = `You are a background observer compressing recent conversation into durable insights.\nCURRENT REFLECTIONS:\n${preamble.reflections.map((r) => `- ${r.text}`).join("\n") || "(None)"}\n\nCURRENT OBSERVATIONS:\n${preamble.observations.map((o) => `- ${o.text}`).join("\n") || "(None)"}\n\nNEW CONVERSATION CHUNK:\n${chunk.text}\n\nExtract 1-3 concise, factual bullet points of durable insights or user preferences from this chunk. Do not duplicate facts already in reflections or observations.`;
-                    const model =
-                        ctx.modelRegistry.find(modelTarget.provider, modelTarget.id) || ctx.model;
+            const chunk = formatChunkEntries(unobservedEntries, budget);
+            if (chunk.entryIds.length === 0) break observer;
 
-                    if (model) {
-                        const lines = await runWorkerCall(pi, config, "observer", () =>
-                            ctx.modelRegistry.complete(model, {
-                                messages: [
-                                    { role: "user", content: prompt, timestamp: Date.now() },
-                                ],
-                            }),
-                        );
-                        if (!lines) return;
+            const prompt = `You are a background observer compressing recent conversation into durable insights.\nCURRENT REFLECTIONS:\n${preamble.reflections.map((r) => `- ${r.text}`).join("\n") || "(None)"}\n\nCURRENT OBSERVATIONS:\n${preamble.observations.map((o) => `- ${o.text}`).join("\n") || "(None)"}\n\nNEW CONVERSATION CHUNK:\n${chunk.text}\n\n${OBSERVER_INSTRUCTIONS}`;
 
-                        const newObservations: PendingObservation[] = [];
-                        for (const text of lines) {
-                            const item: PendingObservation = {
-                                id: observationId(),
-                                text,
-                                createdAt: Date.now(),
-                            };
-                            state.observations.push(item);
-                            newObservations.push(item);
-                        }
+            const reply = await runWorkerText(pi, config, "observer", () =>
+                ctx.modelRegistry.complete(model, {
+                    messages: [{ role: "user", content: prompt, timestamp: Date.now() }],
+                }),
+            );
+            // The guard paused this worker; nothing to persist.
+            if (reply === undefined) break observer;
 
-                        if (chunk.lastEntryId) {
-                            state.lastObservedEntryId = chunk.lastEntryId;
-                        }
+            const parsed = parseObservationReply(reply, new Set(chunk.entryIds));
+            const newObservations: PendingObservation[] = [];
+            for (const item of parsed.items) {
+                const observation: PendingObservation = {
+                    id: observationId(),
+                    text: item.text,
+                    sourceEntryIds: item.sourceEntryIds,
+                    relevance: item.relevance,
+                    createdAt: Date.now(),
+                };
+                state.observations.push(observation);
+                newObservations.push(observation);
+            }
 
-                        writePendingState(sessionId, state);
-                        if (newObservations.length > 0 && config.showWorkerMessages !== false) {
-                            notifyWorkerAction(
-                                pi,
-                                "observer",
-                                `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - recorded ${ANSI_RESET}${ANSI_GREEN}${newObservations.length} observation(s)${ANSI_RESET}`,
-                                newObservations
-                                    .map(
-                                        (o) =>
-                                            `${ANSI_WHITE}- [${ANSI_ORANGE}${o.id}${ANSI_WHITE}] ${o.text}${ANSI_RESET}`,
-                                    )
-                                    .join("\n"),
-                            );
-                        }
-                    }
-                }
+            const advance = decideObserverAdvance({
+                chunkEntryIds: chunk.entryIds,
+                cited: new Set(parsed.items.flatMap((item) => item.sourceEntryIds)),
+                complete: parsed.complete,
+                stallCount: state.observerStallCount,
+                stallEntryId: state.observerStallEntryId,
+            });
+            // A reply that only moved the cursor still has to persist, or the next
+            // turn re-sends the same chunk.
+            const changed =
+                newObservations.length > 0 ||
+                advance.cursor !== undefined ||
+                state.observerStallCount !== advance.stallCount ||
+                state.observerStallEntryId !== advance.stallEntryId;
+            if (advance.cursor) state.lastObservedEntryId = advance.cursor;
+            state.observerStallCount = advance.stallCount;
+            state.observerStallEntryId = advance.stallEntryId;
+
+            if (changed) writePendingState(sessionId, state);
+
+            if (newObservations.length > 0 && config.showWorkerMessages !== false) {
+                notifyWorkerAction(
+                    pi,
+                    "observer",
+                    `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - recorded ${ANSI_RESET}${ANSI_GREEN}${newObservations.length} observation(s)${ANSI_RESET}`,
+                    newObservations
+                        .map(
+                            (o) =>
+                                `${ANSI_WHITE}- [${ANSI_ORANGE}${o.id}${ANSI_WHITE}] (src: ${o.sourceEntryIds?.join(", ") ?? "none"}) ${o.text}${ANSI_RESET}`,
+                        )
+                        .join("\n"),
+                );
+            }
+            if (advance.skipped && config.showWorkerMessages !== false) {
+                notifyWorkerAction(
+                    pi,
+                    "observer",
+                    `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped ${ANSI_RESET}${ANSI_GREEN}${chunk.entryIds.length} entries${ANSI_RESET}${ANSI_WHITE} after 3 empty replies${ANSI_RESET}`,
+                    `${ANSI_WHITE}first: ${chunk.entryIds[0]} last: ${chunk.entryIds.at(-1)}${ANSI_RESET}`,
+                );
             }
         }
 

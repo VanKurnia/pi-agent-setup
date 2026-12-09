@@ -20,7 +20,7 @@
     "provider": "9router",
     "thinking": "low"
   },
-  "reflectAfterTokens": 60000,
+  "reflectAfterTokens": 25000,
   "reflectionsPoolMaxTokens": 8000,
   "reflectorModel": {
     "_comment": "Reflector primary: 9router session-compaction.",
