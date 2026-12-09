@@ -25,13 +25,33 @@ import {
     webFetchParameters,
     webSearchOutputSchema,
 } from "./types.ts";
-import {
-    createSearchProgressCard,
-    createWebFetchCallComponent,
-    createWebFetchResultComponent,
-    createWebSearchCallComponent,
-    type WebFetchRenderDetails,
-} from "./tui.ts";
+import type { WebFetchRenderDetails } from "./tui.ts";
+
+type TuiModule = typeof import("./tui.ts");
+
+let tuiModule: TuiModule | undefined;
+let tuiLoading: Promise<void> | undefined;
+
+/** pi draws tool results synchronously, so the first frame after a call can run before this has
+ * finished loading; callers fall back to plain text for that one frame. A failed load clears the
+ * pending promise so the next frame retries instead of pinning the fallback for the session. */
+function loadTui(): TuiModule | undefined {
+    if (tuiModule) return tuiModule;
+    tuiLoading ??= import("./tui.ts")
+        .then((loaded) => {
+            tuiModule = loaded;
+        })
+        .catch(() => {
+            tuiLoading = undefined;
+        });
+    return undefined;
+}
+
+/** A fresh instance per call: `Text` caches its rendered lines and width on the instance, so one
+ * shared component must not be returned across renderers or turns. */
+function tuiFallback(): Text {
+    return new Text("web access", 0, 0);
+}
 
 // =============================================================================
 // Extension Entry Point
@@ -56,7 +76,8 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         outputSchema: webSearchOutputSchema,
 
         renderCall(args, theme) {
-            return createWebSearchCallComponent(args, theme);
+            const tui = loadTui();
+            return tui ? tui.createWebSearchCallComponent(args, theme) : tuiFallback();
         },
 
         async execute(_toolCallId, params, signal, onUpdate) {
@@ -107,7 +128,12 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
                 .map((block) => ("text" in block ? block.text : ""))
                 .join("");
             const container = new Container();
-            container.addChild(createSearchProgressCard(result.details.progressByQuery, theme));
+            const tui = loadTui();
+            container.addChild(
+                tui
+                    ? tui.createSearchProgressCard(result.details.progressByQuery, theme)
+                    : tuiFallback(),
+            );
             container.addChild(new Spacer(1));
             container.addChild(
                 opts.expanded && answer
@@ -143,7 +169,8 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         outputSchema: webFetchOutputSchema,
 
         renderCall(args, theme) {
-            return createWebFetchCallComponent(args, theme);
+            const tui = loadTui();
+            return tui ? tui.createWebFetchCallComponent(args, theme) : tuiFallback();
         },
 
         async execute(_toolCallId, params, signal) {
@@ -220,7 +247,10 @@ export default function smartWebAccessExtension(pi: ExtensionAPI): void {
         },
 
         renderResult(result, { expanded }, theme, context) {
-            return createWebFetchResultComponent(result.details, expanded, theme, context);
+            const tui = loadTui();
+            return tui
+                ? tui.createWebFetchResultComponent(result.details, expanded, theme, context)
+                : tuiFallback();
         },
     });
 }

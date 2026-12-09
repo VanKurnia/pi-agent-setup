@@ -17,7 +17,7 @@
         "pi-tool-display": { "tsFiles": 3, "entryLines": 0 },
         "plan-artifact": { "tsFiles": 2, "entryLines": 0 },
         "session-mgr": { "tsFiles": 3, "entryLines": 100 },
-        "smart-web-access": { "tsFiles": 8, "entryLines": 226 },
+        "smart-web-access": { "tsFiles": 8, "entryLines": 256 },
         "zentui": { "tsFiles": 5, "entryLines": 867 }
     },
     "code": {
