@@ -12,7 +12,7 @@
         "decide": { "tsFiles": 3, "entryLines": 36 },
         "ext-mgr": { "tsFiles": 3, "entryLines": 20 },
         "herdr-app-subagent": { "tsFiles": 6, "entryLines": 81 },
-        "herdr-filechanges": { "tsFiles": 2, "entryLines": 0 },
+        "herdr-filechanges": { "tsFiles": 3, "entryLines": 89 },
         "pi-speeed": { "tsFiles": 1, "entryLines": 524 },
         "pi-tool-display": { "tsFiles": 3, "entryLines": 0 },
         "plan-artifact": { "tsFiles": 2, "entryLines": 0 },
