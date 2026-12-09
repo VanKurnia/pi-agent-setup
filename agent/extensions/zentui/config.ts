@@ -599,11 +599,20 @@ export type FooterComponentConfig = {
     styles: { starship: StarshipFooterStyleConfig };
 };
 
+export type WorkingLineComponentConfig = {
+    enabled: boolean;
+    label: string;
+    workingPrefix: string;
+    icon: string;
+    renderIntervalMs: number;
+};
+
 export type ComponentsConfig = {
     editor: EditorComponentConfig;
     userMessages: UserMessagesComponentConfig;
     selectorBorders: SelectorBordersComponentConfig;
     footer: FooterComponentConfig;
+    workingLine: WorkingLineComponentConfig;
 };
 
 export type PolishedTuiColors = {
@@ -641,9 +650,6 @@ export type PolishedTuiColors = {
     editorThinkingHigh?: ColorSpec;
     editorThinkingXhigh?: ColorSpec;
     editorThinkingMax?: ColorSpec;
-    workingLineLow?: ColorSpec;
-    workingLineMid?: ColorSpec;
-    workingLineHigh?: ColorSpec;
 };
 
 export type ZentuiConfig = {
@@ -725,6 +731,13 @@ const components: ComponentsConfig = {
         colorSource: "theme",
         modelLabel: "id",
         styles: { starship: starshipStyle },
+    },
+    workingLine: {
+        enabled: true,
+        label: "token/s",
+        workingPrefix: "Working...",
+        icon: "󱐋",
+        renderIntervalMs: 250,
     },
 };
 

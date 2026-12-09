@@ -13,12 +13,11 @@
         "ext-mgr": { "tsFiles": 3, "entryLines": 20 },
         "herdr-app-subagent": { "tsFiles": 6, "entryLines": 81 },
         "herdr-filechanges": { "tsFiles": 3, "entryLines": 89 },
-        "pi-speeed": { "tsFiles": 1, "entryLines": 524 },
         "pi-tool-display": { "tsFiles": 3, "entryLines": 0 },
         "plan-artifact": { "tsFiles": 2, "entryLines": 0 },
         "session-mgr": { "tsFiles": 3, "entryLines": 100 },
         "smart-web-access": { "tsFiles": 8, "entryLines": 256 },
-        "zentui": { "tsFiles": 5, "entryLines": 867 }
+        "zentui": { "tsFiles": 6, "entryLines": 887 }
     },
     "code": {
         "anyCount": 70,

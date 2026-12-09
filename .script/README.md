@@ -8,7 +8,6 @@ Run them from the repo root. All scripts require `bash` + `npm` on `PATH`
 | --- | --- |
 | [`npm-ci-all.sh`](#npm-ci-allsh) | Recursively run `npm ci` in every project dir |
 | [`update.sh`](#updatesh) | Fresh-clone updater for the workspace (used by `/update-setup`) |
-| [`patch-speeed-home.sh`](#patch-speeed-homesh) | Re-apply pi-speeed Windows HOME fix (used by `install.sh`, `update.sh`) |
 | [`patch-host-deps.sh`](#patch-host-depssh) | Move host-provided packages from `dependencies` to `peerDependencies` in installed extensions (used by `install.sh`, `update.sh`) |
 | [`bench-om.mjs`](#bench-ommjs) | Benchmark Blackhole Observational Memory token compression & prompt cache stability |
 | [`bench-boot.mjs` / `bench-extensions.mjs`](#bench-bootmjs--bench-extensionsmjs--boot-cost) | Boot cost: wall clock, `main TOTAL`, per-extension attribution |
@@ -42,7 +41,7 @@ and transient `tmp/extensions/npm/...` unpack dirs are skipped).
 | `--install` | Fall back to `npm install` in dirs without a lockfile |
 | `--dry-run` | List what would run without running anything |
 | `--fail-fast` | Abort on the first failure (default: keep going, then summarize) |
-| `--skip-disabled` | Skip dirs whose extension entry (`pi.extensions[0]`, else `main`) exists on disk only as `<entry>.disabled` (opt-in; default: install everything; root `.`, `agent/npm`, `pi-speeed` have no entry and never skip) |
+| `--skip-disabled` | Skip dirs whose extension entry (`pi.extensions[0]`, else `main`) exists on disk only as `<entry>.disabled` (opt-in; default: install everything; root `.`, `agent/npm` have no entry and never skip) |
 | (always on) `--no-audit --no-fund` | Passed to every `npm ci` / `npm install`; audit/fund output off (check vulnerabilities manually with `npm audit`) |
 | `-h`, `--help` | Print usage |
 
@@ -55,7 +54,7 @@ and transient `tmp/extensions/npm/...` unpack dirs are skipped).
 # Preview first (no changes)
 .script/npm-ci-all.sh --dry-run
 
-# Also cover lockless dirs (browser-tools, db-viewer, pi-cbm, pi-speeed)
+# Also cover lockless dirs (db-viewer)
 .script/npm-ci-all.sh --install
 
 # Stop at the first broken install
@@ -100,27 +99,13 @@ Flow: stage everything git-untracked aside → `git clone --depth 1` into a
 sibling temp dir (old checkout untouched if the network fails) →
 rename-swap old aside / clone in → copy user data back → sync
 `settings.json:packages[]` from `agent/npm/package.json` →
-`npm-ci-all.sh --install` → re-apply the pi-speeed `HOME` patch →
+`npm-ci-all.sh --install` →
 warn if `.env` is missing. Stale `.bak.$$` backup removal is best-effort
 (Windows file locks) — delete manually when pi is closed if warned.
 
 Git-ignored paths (`node_modules/`, `.plans/`) are NOT carried over —
 `node_modules` is rebuilt; commit/push anything else you care about first.
 Refuses to wipe a non-empty target that isn't a git checkout.
-
----
-
-## `patch-speeed-home.sh`
-
-Re-applies the pi-speeed `process.env.HOME` → `os.homedir()` fix.
-`npm ci` reinstalls pi-speeed pristine, so both `install.sh` and
-`update.sh` call this after installing dependencies:
-
-```bash
-.script/patch-speeed-home.sh [PI_ROOT]   # default: $HOME/.pi
-```
-
-Non-fatal by contract: always exits 0, prints `✓`/`⚠` itself.
 
 ---
 

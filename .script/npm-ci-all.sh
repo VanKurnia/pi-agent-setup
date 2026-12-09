@@ -40,7 +40,7 @@ usage() {
 # True iff $1 (a manifest dir, relative to repo root) declares an extension
 # entry (`pi.extensions[0]`, else `main`) that exists on disk ONLY as
 # `<entry>.disabled`. Dirs with no entry field at all (root `.`,
-# `agent/npm`, `pi-speeed`) never skip. A leading `./` on the entry is
+# `agent/npm`) never skip. A leading `./` on the entry is
 # normalized before joining.
 is_disabled_entry() {
   node -e '

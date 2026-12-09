@@ -13,7 +13,7 @@
 #        survives Windows file locks that recursive delete may not)
 #     4. Copy staged user data back, sync settings packages,
 #        `npm-ci-all.sh --install`, re-apply the post-install
-#        patches (pi-speeed HOME, host-dependency declarations),
+#        patch (host-dependency declarations),
 #        remove the old checkout last
 #
 #   Run from anywhere. `/update-setup` spawns it with cwd=$PI_DIR.
@@ -155,11 +155,6 @@ else
 fi
 
 # ── 7. Re-apply post-install patches (npm ci reinstalls deps pristine) ──
-if [[ -f "$PI_DIR/.script/patch-speeed-home.sh" ]]; then
-  bash "$PI_DIR/.script/patch-speeed-home.sh" "$PI_DIR"
-else
-  warn ".script/patch-speeed-home.sh missing in fresh clone (skipped)"
-fi
 if [[ -f "$PI_DIR/.script/patch-host-deps.sh" ]]; then
   bash "$PI_DIR/.script/patch-host-deps.sh" "$PI_DIR"
 else

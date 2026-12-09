@@ -11,7 +11,6 @@ import { ROOT } from "../subagent/helpers.mjs";
 const SCRIPT = join(ROOT, ".script", "migrate-ext-config.mjs");
 
 const LEGACY = [
-    ["pi-speeed.json", "pi-speeed.json"],
     ["ext-presets.json", "ext-presets.json"],
     ["db-config.example.json", "db-config.example.json"],
     ["db-config.json", "db-config.json"],
@@ -46,7 +45,7 @@ test("moves every legacy file and keeps its bytes", () => {
                 `content lost for ${to}`,
             );
         }
-        assert.match(res.stdout, /7 file\(s\) migrated/);
+        assert.match(res.stdout, /6 file\(s\) migrated/);
     } finally {
         rmSync(root, { recursive: true, force: true });
     }
@@ -55,17 +54,17 @@ test("moves every legacy file and keeps its bytes", () => {
 test("never overwrites an existing destination and keeps the old copy", () => {
     const root = tempRoot();
     try {
-        write(root, "pi-speeed.json", "old");
+        write(root, "subagents.json", "old");
         mkdirSync(join(root, "agent", "ext-config"), { recursive: true });
-        writeFileSync(join(root, "agent", "ext-config", "pi-speeed.json"), "new", "utf8");
+        writeFileSync(join(root, "agent", "ext-config", "subagents.json"), "new", "utf8");
         const res = run(root);
         assert.equal(res.status, 0, res.stderr);
         assert.equal(
-            readFileSync(join(root, "agent", "ext-config", "pi-speeed.json"), "utf8"),
+            readFileSync(join(root, "agent", "ext-config", "subagents.json"), "utf8"),
             "new",
         );
-        assert.equal(readFileSync(join(root, "agent", "pi-speeed.json"), "utf8"), "old");
-        assert.match(res.stdout, /skip\s+agent\/pi-speeed\.json/);
+        assert.equal(readFileSync(join(root, "agent", "subagents.json"), "utf8"), "old");
+        assert.match(res.stdout, /skip\s+agent\/subagents\.json/);
         assert.match(res.stdout, /1 collision\(s\) left in place/);
     } finally {
         rmSync(root, { recursive: true, force: true });
@@ -92,7 +91,7 @@ test("leaves blackhole's runtime session store alone", () => {
 test("is a no-op on an already migrated layout", () => {
     const root = tempRoot();
     try {
-        write(root, "pi-speeed.json", "config");
+        write(root, "subagents.json", "config");
         assert.equal(run(root).status, 0);
         const second = run(root);
         assert.equal(second.status, 0, second.stderr);

@@ -13,7 +13,6 @@ const TARGET_DIR = join(AGENT_DIR, "ext-config");
 
 /** Source, relative to agent/, then destination name inside agent/ext-config/. */
 const MOVES = [
-    ["pi-speeed.json", "pi-speeed.json"],
     ["ext-presets.json", "ext-presets.json"],
     ["db-config.example.json", "db-config.example.json"],
     ["db-config.json", "db-config.json"],

@@ -33,6 +33,7 @@ import type {
     PolishedEditor as PolishedEditorType,
     WrappedPolishedEditor as WrappedPolishedEditorType,
 } from "./ui.ts";
+import type { WorkingLineController } from "./working-line.ts";
 
 type PolishedEditor = PolishedEditorType;
 type WrappedPolishedEditor = WrappedPolishedEditorType;
@@ -100,6 +101,11 @@ export default function (pi: ExtensionAPI) {
     const ui = (): typeof import("./ui.ts") => {
         if (!uiModule) throw new Error("zentui: ui module used before session_start");
         return uiModule;
+    };
+    let workingLine: WorkingLineController | undefined;
+    const loadWorkingLine = async (): Promise<void> => {
+        const { WorkingLineController } = await import("./working-line.ts");
+        workingLine ??= new WorkingLineController(currentConfig.components.workingLine);
     };
 
     const state: FooterState = createInitialState(emptyGitStatus());
@@ -800,6 +806,8 @@ export default function (pi: ExtensionAPI) {
 
     pi.on("session_start", async (_event, ctx) => {
         await loadUi();
+        await loadWorkingLine();
+        workingLine?.onSessionStart();
         liveContext.clear();
         usageTotals.invalidate();
         const lifecycleGeneration = sessionLifecycle.start();
@@ -815,18 +823,25 @@ export default function (pi: ExtensionAPI) {
     pi.on("session_shutdown", async (_event, ctx) => {
         usageTotals.invalidate();
         liveContext.clear();
+        workingLine?.onShutdown(ctx);
         cleanupUi(ctx);
     });
 
     pi.on("agent_start", (event, ctx) => {
         liveContext.clear();
+        workingLine?.onAgentStart(ctx);
         syncInteractiveState(event, ctx);
     });
-    pi.on("turn_start", () => {
+    pi.on("turn_start", (_event, ctx) => {
         liveContext.clear();
+        workingLine?.onTurnStart(ctx);
+    });
+    pi.on("turn_end", () => {
+        workingLine?.onTurnEnd();
     });
     pi.on("agent_end", (event, ctx) => {
         liveContext.clear();
+        workingLine?.onAgentEnd(ctx);
         syncInteractiveAndProjectStateWithUsage(event, ctx);
     });
     pi.on("model_select", (event, ctx) => {
@@ -835,8 +850,12 @@ export default function (pi: ExtensionAPI) {
     });
     pi.on("thinking_level_select", syncInteractiveState);
     pi.on("session_info_changed", syncInteractiveState);
-    pi.on("message_update", (event) => {
+    pi.on("message_start", (event, ctx) => {
+        workingLine?.onMessageStart(ctx, event.message.role);
+    });
+    pi.on("message_update", (event, ctx) => {
         liveContext.update(event.message);
+        workingLine?.onMessageUpdate(ctx, event.message.role, event.assistantMessageEvent);
     });
     pi.on("message_end", (event, ctx) => {
         // Pi notifies extensions before persisting a successful message, so retain its live
@@ -847,6 +866,7 @@ export default function (pi: ExtensionAPI) {
         ) {
             liveContext.clear();
         }
+        workingLine?.onMessageEnd(event.message);
         syncInteractiveAndProjectStateWithUsage(event, ctx);
     });
     pi.on("tool_execution_start", (event, ctx) => {
