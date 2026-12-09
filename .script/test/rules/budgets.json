@@ -8,7 +8,7 @@
     "extensions": {
         "artwork-theme": { "tsFiles": 2, "entryLines": 31 },
         "blackhole": { "tsFiles": 7, "entryLines": 273 },
-        "db-viewer": { "tsFiles": 1, "entryLines": 779 },
+        "db-viewer": { "tsFiles": 2, "entryLines": 277 },
         "decide": { "tsFiles": 3, "entryLines": 36 },
         "ext-mgr": { "tsFiles": 3, "entryLines": 20 },
         "herdr-app-subagent": { "tsFiles": 6, "entryLines": 81 },
