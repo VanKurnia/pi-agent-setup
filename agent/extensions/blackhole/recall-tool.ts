@@ -4,7 +4,7 @@ import {
     SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { contentText, type TextContent } from "@earendil-works/pi-ai";
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { getExtensionApi, getParentLinkGlobal } from "../shared/cross-extension-api.js";
 import { truncateChars } from "../shared/text-format.ts";
 import type { SubagentParentLink, SubagentsApi } from "../subagents/src/core.ts";
@@ -65,20 +65,38 @@ interface ParentTranscript {
     cwd: string;
 }
 
-/** Parent transcript the child's own session header names, or undefined when no readable one
- * is recorded. An out-of-process child (herdr pi-bolt) has no live manager to ask. */
-function readParentTranscript(ctx: ExtensionContext): ParentTranscript | undefined {
+/** Parent transcripts above this size are not parsed on a tool call: pi's loader reads the whole
+ * file and every entry, which costs ~0.8 s per 100 MB. */
+const PARENT_TRANSCRIPT_MAX_BYTES = 20 * 1024 * 1024;
+
+type ParentRead =
+    | { ok: true; transcript: ParentTranscript }
+    | { ok: false; reason: "missing" | "too-large" };
+
+/** Parent transcript the child's own session header names, or why there is none to read.
+ * An out-of-process child (herdr pi-bolt) has no live manager to ask. */
+function readParentTranscript(ctx: ExtensionContext): ParentRead {
     const ownFile = ctx.sessionManager.getSessionFile();
     const parentFile = ownFile ? readParentSessionPath(ownFile) : undefined;
-    if (!parentFile) return undefined;
+    if (!parentFile) return { ok: false, reason: "missing" };
+    try {
+        if (statSync(parentFile).size > PARENT_TRANSCRIPT_MAX_BYTES) {
+            return { ok: false, reason: "too-large" };
+        }
+    } catch {
+        return { ok: false, reason: "missing" };
+    }
     try {
         const parent = SessionManager.open(parentFile);
         const header = parent.getHeader();
         const messages = parent.buildSessionProjection().messages;
-        if (!header || messages.length === 0) return undefined;
-        return { messages, sessionId: header.id, cwd: header.cwd || ctx.cwd };
+        if (!header || messages.length === 0) return { ok: false, reason: "missing" };
+        return {
+            ok: true,
+            transcript: { messages, sessionId: header.id, cwd: header.cwd || ctx.cwd },
+        };
     } catch {
-        return undefined;
+        return { ok: false, reason: "missing" };
     }
 }
 
@@ -148,20 +166,23 @@ export async function runRecallTool(
             omSessionId = link.parentSessionId;
             readCwd = link.parentCwd || ctx.cwd;
         } else {
-            const parent = readParentTranscript(ctx);
-            if (!parent) {
-                const text = api
-                    ? `No parent session linked to this session (child: ${childSessionId || "unknown"}). source:"parent" only works inside a subagent child run dispatched from a parent session.`
-                    : 'Subagent snapshot provider not available in this session and no parent link found; source:"parent" needs a dispatcher-registered parent link (herdr delegates via session header; disk fallback applies).';
+            const parentRead = readParentTranscript(ctx);
+            if (!parentRead.ok) {
+                const tooLarge = parentRead.reason === "too-large";
+                const text = tooLarge
+                    ? `Parent transcript is too large to load inside a tool call (> ${PARENT_TRANSCRIPT_MAX_BYTES / (1024 * 1024)} MB). Search this session's own history instead, or recall a specific memory id.`
+                    : api
+                      ? `No parent session linked to this session (child: ${childSessionId || "unknown"}). source:"parent" only works inside a subagent child run dispatched from a parent session.`
+                      : 'Subagent snapshot provider not available in this session and no parent link found; source:"parent" needs a dispatcher-registered parent link (herdr delegates via session header; disk fallback applies).';
                 return {
                     content: [{ type: "text", text }],
                     structuredContent: { kind: "parent-unavailable", text },
                     details: undefined,
                 };
             }
-            fileMessages = parent.messages;
-            omSessionId = parent.sessionId;
-            readCwd = parent.cwd;
+            fileMessages = parentRead.transcript.messages;
+            omSessionId = parentRead.transcript.sessionId;
+            readCwd = parentRead.transcript.cwd;
         }
     }
     const messages: Array<{ role?: string; content?: unknown }> =

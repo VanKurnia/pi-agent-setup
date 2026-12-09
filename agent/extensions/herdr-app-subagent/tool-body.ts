@@ -7,6 +7,7 @@ import {
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { safeReadTextFrom } from "../shared/safe-read.ts";
 import type { SubagentParams } from "./index.ts";
 import {
     HerdrError,
@@ -224,13 +225,9 @@ const ANSWER_WAIT_MS = 15 * 60_000;
 
 /** Only what was appended to the session file after `sizeBefore`, never an older turn. */
 function readTurnSince(sessionFile: string, sizeBefore: number): string | undefined {
-    try {
-        const buffer = fs.readFileSync(sessionFile);
-        if (buffer.length <= sizeBefore) return undefined;
-        return lastAssistantText(buffer.subarray(sizeBefore).toString("utf8"));
-    } catch {
-        return undefined;
-    }
+    const appended = safeReadTextFrom(sessionFile, sizeBefore);
+    if (appended === null || appended.length === 0) return undefined;
+    return lastAssistantText(appended);
 }
 
 function errorMessage(error: unknown): string {
