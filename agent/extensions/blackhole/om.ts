@@ -996,7 +996,7 @@ export async function runBackgroundConsolidation(
                     notifyWorkerAction(
                         pi,
                         "observer",
-                        `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped: context window cannot fit a chunk${ANSI_RESET}`,
+                        `${ANSI_ORANGE}󰈈${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped: context window cannot fit a chunk${ANSI_RESET}`,
                     );
                 }
                 break observer;
@@ -1053,7 +1053,7 @@ export async function runBackgroundConsolidation(
                 notifyWorkerAction(
                     pi,
                     "observer",
-                    `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - recorded ${ANSI_RESET}${ANSI_GREEN}${newObservations.length} observation(s)${ANSI_RESET}`,
+                    `${ANSI_ORANGE}󰈈${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - recorded ${ANSI_RESET}${ANSI_GREEN}${newObservations.length} observation(s)${ANSI_RESET}`,
                     newObservations
                         .map(
                             (o) =>
@@ -1066,7 +1066,7 @@ export async function runBackgroundConsolidation(
                 notifyWorkerAction(
                     pi,
                     "observer",
-                    `${ANSI_ORANGE}${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped ${ANSI_RESET}${ANSI_GREEN}${chunk.entryIds.length} entries${ANSI_RESET}${ANSI_WHITE} after 3 empty replies${ANSI_RESET}`,
+                    `${ANSI_ORANGE}󰈈${ANSI_RESET} ${ANSI_BLUE}[blackhole:observer]${ANSI_RESET}${ANSI_WHITE} - skipped ${ANSI_RESET}${ANSI_GREEN}${chunk.entryIds.length} entries${ANSI_RESET}${ANSI_WHITE} after 3 empty replies${ANSI_RESET}`,
                     `${ANSI_WHITE}first: ${chunk.entryIds[0]} last: ${chunk.entryIds.at(-1)}${ANSI_RESET}`,
                 );
             }
