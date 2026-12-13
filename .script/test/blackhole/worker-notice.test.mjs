@@ -33,17 +33,4 @@ test("a pi without appendEntry does not throw", () => {
     notifyWorkerAction({}, "reflector", "SUMMARY");
 });
 
-test("the compaction notice uses the same channel", () => {
-    const calls = [];
-    notifyWorkerAction(
-        { appendEntry: (customType, data) => calls.push({ customType, data }) },
-        "compaction",
-        "threshold reached",
-    );
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].customType, "blackhole:compaction");
-    assert.equal(calls[0].data.summary, "threshold reached");
-    assert.equal(calls[0].data.details, undefined);
-});
-
 await runCases(cases, "\nblackhole worker notice channel");

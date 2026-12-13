@@ -25,11 +25,11 @@ const LOCK_STALE_MS = 60 * 1000;
 
 const SAFE_NAME = /^[A-Za-z0-9._-]+$/;
 
-// Branch walk over already-parsed entries: newest entry's ancestor chain,
-// then the last assistant message's text blocks. Runs on a tail slice of a
-// live file, so a parentId outside the slice ends the walk.
-function entriesToText(entries: SessionEntry[]): string | undefined {
-    if (entries.length === 0) return undefined;
+// Branch walk over already-parsed entries: newest entry's ancestor chain in
+// oldest-first order. Runs on a tail slice of a live file, so a parentId outside
+// the slice ends the walk.
+function branchOf(entries: SessionEntry[]): SessionEntry[] {
+    if (entries.length === 0) return [];
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
     const branch: SessionEntry[] = [];
     const seen = new Set<string>();
@@ -39,14 +39,22 @@ function entriesToText(entries: SessionEntry[]): string | undefined {
         branch.push(current);
         current = current.parentId === null ? undefined : byId.get(current.parentId);
     }
-    branch.reverse();
-    let lastAssistant: AssistantMessage | undefined;
-    for (const entry of branch) {
+    return branch.reverse();
+}
+
+/** Every assistant message of the window's branch, in the order they were made. */
+function assistantMessages(entries: SessionEntry[]): AssistantMessage[] {
+    const messages: AssistantMessage[] = [];
+    for (const entry of branchOf(entries)) {
         if (entry.type === "message" && entry.message.role === "assistant") {
-            lastAssistant = entry.message;
+            messages.push(entry.message);
         }
     }
-    const content = lastAssistant?.content;
+    return messages;
+}
+
+function entriesToText(entries: SessionEntry[]): string | undefined {
+    const content = assistantMessages(entries).at(-1)?.content;
     if (!Array.isArray(content)) return undefined;
     const texts = content.filter((block) => block.type === "text").map((block) => block.text);
     if (texts.length === 0) return undefined;
@@ -62,6 +70,67 @@ export function lastAssistantText(jsonl: string): string | undefined {
             (entry): entry is SessionEntry => entry.type !== "session",
         ),
     );
+}
+
+/** A child turn's model attribution: exactly what `pi.appendUsage()` records. */
+export interface ChildUsage {
+    provider: string;
+    model: string;
+    usage: AssistantMessage["usage"];
+}
+
+/** Sum two usages, keeping the optional token splits when either side reports them. */
+function combineUsage(
+    first: AssistantMessage["usage"],
+    second: AssistantMessage["usage"],
+): AssistantMessage["usage"] {
+    const split = (a: number | undefined, b: number | undefined) =>
+        a === undefined && b === undefined ? undefined : (a ?? 0) + (b ?? 0);
+    const cacheWrite1h = split(first.cacheWrite1h, second.cacheWrite1h);
+    const reasoning = split(first.reasoning, second.reasoning);
+    const imageOutput = split(first.imageOutput, second.imageOutput);
+    return {
+        input: first.input + second.input,
+        output: first.output + second.output,
+        cacheRead: first.cacheRead + second.cacheRead,
+        cacheWrite: first.cacheWrite + second.cacheWrite,
+        totalTokens: first.totalTokens + second.totalTokens,
+        cost: {
+            input: first.cost.input + second.cost.input,
+            output: first.cost.output + second.cost.output,
+            cacheRead: first.cost.cacheRead + second.cost.cacheRead,
+            cacheWrite: first.cost.cacheWrite + second.cost.cacheWrite,
+            total: first.cost.total + second.cost.total,
+        },
+        ...(cacheWrite1h === undefined ? {} : { cacheWrite1h }),
+        ...(reasoning === undefined ? {} : { reasoning }),
+        ...(imageOutput === undefined ? {} : { imageOutput }),
+    };
+}
+
+/**
+ * Usage of the whole window, so a child's out-of-band spend reaches this session's
+ * footer and `/session` totals. One delegated turn is many model calls — one per
+ * tool round-trip — so the last message alone undercounts it.
+ */
+export function turnUsage(jsonl: string): ChildUsage | undefined {
+    const messages = assistantMessages(
+        parseSessionEntries(jsonl).filter(
+            (entry): entry is SessionEntry => entry.type !== "session",
+        ),
+    );
+    const last = messages.at(-1);
+    if (last === undefined) return undefined;
+    return {
+        provider: last.provider,
+        model: last.responseModel ?? last.model,
+        usage: messages
+            .slice(1)
+            .reduce<AssistantMessage["usage"]>(
+                (total, message) => combineUsage(total, message.usage),
+                messages[0].usage,
+            ),
+    };
 }
 
 // 8-hex project key: stable per cwd, filename-safe. A dependency-free hash, so

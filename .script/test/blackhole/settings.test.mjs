@@ -126,10 +126,10 @@ test("a number is stored, and an empty input unsets it", async () => {
 
 test("an out-of-range ratio is rejected without writing", async () => {
     writeConfig({});
-    const notes = (await runMenu(["compactAfterRatio", null], ["2"])).notes;
-    assert.equal("compactAfterRatio" in readConfig(), false);
+    const notes = (await runMenu(["dropperPressureThreshold", null], ["2"])).notes;
+    assert.equal("dropperPressureThreshold" in readConfig(), false);
     assert.ok(
-        notes.some((n) => n.includes("Auto-compact after ratio")),
+        notes.some((n) => n.includes("Dropper pressure threshold")),
         "no rejection notice",
     );
 });

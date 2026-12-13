@@ -2,6 +2,7 @@ import {
     getAgentDir,
     type AgentToolResult,
     type AgentToolUpdateCallback,
+    type ExtensionAPI,
     type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import * as fs from "node:fs";
@@ -44,6 +45,8 @@ import {
     parentKey,
     releaseLock,
     sweepLegacySessionFiles,
+    turnUsage,
+    type ChildUsage,
 } from "./session.ts";
 import {
     buildAppendSystemPromptFlags,
@@ -223,11 +226,28 @@ const BLOCKED_WAIT_MS = 10 * 60_000;
 /** One answer's budget: the send waits for the turn, and a mislabelled wait gets one more. */
 const ANSWER_WAIT_MS = 15 * 60_000;
 
+/** One appended turn: its text, and the usage the child recorded for it. */
+interface AppendedTurn {
+    text?: string;
+    usage?: ChildUsage;
+}
+
 /** Only what was appended to the session file after `sizeBefore`, never an older turn. */
-function readTurnSince(sessionFile: string, sizeBefore: number): string | undefined {
+function readTurnSince(sessionFile: string, sizeBefore: number): AppendedTurn | undefined {
     const appended = safeReadTextFrom(sessionFile, sizeBefore);
     if (appended === null || appended.length === 0) return undefined;
-    return lastAssistantText(appended);
+    const text = lastAssistantText(appended);
+    const usage = turnUsage(appended);
+    return text === undefined && usage === undefined ? undefined : { text, usage };
+}
+
+/**
+ * Count the child's own tokens in this session's totals: it runs out of band, so
+ * without this the footer's cost and `/session` miss every delegated turn.
+ */
+function recordChildUsage(pi: ExtensionAPI, usage: ChildUsage | undefined, note: string): void {
+    if (usage === undefined) return;
+    pi.appendUsage({ kind: "subagent", note, ...usage });
 }
 
 function errorMessage(error: unknown): string {
@@ -236,6 +256,7 @@ function errorMessage(error: unknown): string {
 
 /** Body of the `subagent` tool. Lazy-loaded: the dispatch machinery stays off the boot path. */
 export async function runSubagentTool(
+    pi: ExtensionAPI,
     params: SubagentParams,
     signal: AbortSignal | undefined,
     onUpdate: AgentToolUpdateCallback<unknown> | undefined,
@@ -336,11 +357,12 @@ export async function runSubagentTool(
             ? undefined
             : findAgentSessionFile(linked.groupDir, agent.name, cwd, parent, onNames);
     /** Only what this dispatch appended to the session file, never an older turn. */
-    const readOurTurn = (): { text: string; session: string } | undefined => {
+    const readOurTurn = (): { text: string; session: string; usage?: ChildUsage } | undefined => {
         const file = sessionFile;
         if (file === undefined) return undefined;
-        const text = readTurnSince(file, sizeBefore);
-        return text === undefined ? undefined : { text, session: file };
+        const turn = readTurnSince(file, sizeBefore);
+        if (turn?.text === undefined) return undefined;
+        return { text: turn.text, session: file, usage: turn.usage };
     };
     // The snapshot reads only frozen parent state, so it is built before the
     // lock is taken and never holds up a concurrent dispatch.
@@ -506,6 +528,7 @@ export async function runSubagentTool(
                     ? abortResult(target, sessionFile)
                     : noSummaryResult(agent.name, child, sessionFile, reused);
             }
+            recordChildUsage(pi, late.usage, agent.name);
             return {
                 content: [{ type: "text", text: late.text }],
                 structuredContent: {
@@ -564,6 +587,12 @@ export async function runSubagentTool(
             // Blocked or idle without a turn yet: wait a moment instead of hammering the socket.
             await new Promise((resolve) => setTimeout(resolve, 1000));
         }
+        // Tokens are spent whatever the verdict, so read the window once and record it
+        // before the early returns below: a child that blocked, died or timed out still
+        // burned a turn. An ephemeral child resolves its file later and records there.
+        const spent =
+            sessionFile === undefined ? undefined : readTurnSince(sessionFile, sizeBefore);
+        recordChildUsage(pi, spent?.usage, agent.name);
         if (verdict === "blocked") return blockedResult(child, "before finishing");
         if (verdict === "exited") {
             const session = sessionFile === undefined ? "" : ` (session ${sessionFile})`;
@@ -596,6 +625,8 @@ export async function runSubagentTool(
                 );
             }
             sessionFile = path.join(sessionDir, jsonlFiles[0]);
+            // The file only became known now: record what the turn spent.
+            recordChildUsage(pi, readTurnSince(sessionFile, sizeBefore)?.usage, agent.name);
         }
         if (sessionFile === undefined) {
             await closeTerminal(child);
@@ -605,7 +636,10 @@ export async function runSubagentTool(
                 { terminal: child },
             );
         }
-        const ours = readOurTurn();
+        const ours =
+            spent?.text === undefined
+                ? readOurTurn()
+                : { text: spent.text, session: sessionFile, usage: spent.usage };
         if (ours === undefined) {
             // A turn can end without text because the child finished quietly,
             // or because the child died: `finished` is the second case, and it
@@ -661,6 +695,7 @@ export interface AnswerParams {
 
 /** Body of the `subagent_answer` tool: one message to a live child, one RPC. */
 export async function runAnswerTool(
+    pi: ExtensionAPI,
     params: AnswerParams,
     signal: AbortSignal | undefined,
 ): Promise<AgentToolResult<unknown>> {
@@ -730,8 +765,8 @@ export async function runAnswerTool(
                   verdict === "exited" ? "error" : "timeout",
               );
     }
-    const text = readTurnSince(sessionFile, sizeBefore);
-    if (text === undefined) {
+    const turn = readTurnSince(sessionFile, sizeBefore);
+    if (turn?.text === undefined) {
         return errorResult(
             `subagent_answer: ${params.terminal} finished without a text summary (session ${sessionFile}).`,
             "no-summary",
@@ -739,6 +774,8 @@ export async function runAnswerTool(
             "no-summary",
         );
     }
+    recordChildUsage(pi, turn.usage, params.terminal);
+    const text = turn.text;
     return {
         content: [{ type: "text", text }],
         structuredContent: {

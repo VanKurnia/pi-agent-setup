@@ -687,7 +687,7 @@ export class WorkerMessageComponent extends Box {
 
 export function notifyWorkerAction(
     pi: ExtensionAPI,
-    workerName: "observer" | "reflector" | "dropper" | "compaction",
+    workerName: "observer" | "reflector" | "dropper",
     summary: string,
     details?: string,
 ): void {
@@ -717,6 +717,15 @@ async function runWorkerText(
     try {
         const message = await withTimeout(call, WORKER_TIMEOUT_MS);
         clearWorkerCooldown(name);
+        // The worker ran out of band: without this the footer's cost and `/session`
+        // count every token the session spent except these. `responseModel` is the
+        // model that answered, which is what pi's own out-of-band path attributes to.
+        pi.appendUsage({
+            kind: `blackhole:${name}`,
+            provider: message.provider,
+            model: message.responseModel ?? message.model,
+            usage: message.usage,
+        });
         return contentText(message.content);
     } catch (err) {
         markWorkerFailure(name);
@@ -1123,7 +1132,6 @@ export function registerConsolidationHooks(pi: ExtensionAPI): void {
     pi.registerMessageRenderer("blackhole:observer", renderWorkerMessage);
     pi.registerMessageRenderer("blackhole:reflector", renderWorkerMessage);
     pi.registerMessageRenderer("blackhole:dropper", renderWorkerMessage);
-    pi.registerMessageRenderer("blackhole:compaction", renderWorkerMessage);
 
     const renderWorkerEntry: EntryRenderer<{ summary?: string; details?: string }> = (
         entry,

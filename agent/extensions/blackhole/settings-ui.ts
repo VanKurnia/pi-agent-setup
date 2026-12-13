@@ -37,11 +37,10 @@ const SETTINGS_FIELDS: SettingsField[] = [
     { key: "dropperModel", label: "Dropper model", kind: "model" },
     {
         key: "compaction",
-        label: "Compaction trigger",
+        label: "Compaction summary",
         kind: "choice",
         choices: [
             { label: "auto", value: "auto" },
-            { label: "manual", value: "manual" },
             { label: "off", value: "off" },
         ],
     },
@@ -72,9 +71,6 @@ const SETTINGS_FIELDS: SettingsField[] = [
             { label: "off", value: false },
         ],
     },
-    { key: "compactAfterTokens", label: "Auto-compact after tokens", kind: "number" },
-    { key: "compactAfterRatio", label: "Auto-compact after ratio", kind: "number", max: 1 },
-    { key: "compactReserveTokens", label: "Auto-compact reserve tokens", kind: "number" },
     { key: "observeAfterTokens", label: "Observe after tokens", kind: "number" },
     { key: "reflectAfterTokens", label: "Reflect after tokens", kind: "number" },
     { key: "observationsPoolMaxTokens", label: "Observations pool max", kind: "number" },

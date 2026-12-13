@@ -25,7 +25,6 @@
   "quietStartup": false,
   "terminal": {
     "showTerminalProgress": false,
-    "images": "iterm2"
   },
   "tuiMode": "fullscreen",
   "outputPad": 1,

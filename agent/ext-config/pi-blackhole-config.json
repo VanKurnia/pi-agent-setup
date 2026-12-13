@@ -1,6 +1,4 @@
 {
-  "compactAfterRatio": 0.75,
-  "compactAfterTokens": 254000,
   "compaction": "auto",
   "compactionEngine": "blackhole",
   "dropperPressureThreshold": 0.7,
@@ -15,7 +13,6 @@
   "observeAfterTokens": 25400,
   "observerChunkMaxTokens": 60000,
   "observerModel": {
-    "_comment": "Observer primary: 9router session-compaction.",
     "id": "session-compaction",
     "provider": "9router",
     "thinking": "low"
@@ -23,9 +20,12 @@
   "reflectAfterTokens": 25000,
   "reflectionsPoolMaxTokens": 8000,
   "reflectorModel": {
-    "_comment": "Reflector primary: 9router session-compaction.",
     "id": "session-compaction",
     "provider": "9router",
     "thinking": "low"
+  },
+  "dropperModel": {
+    "provider": "9router",
+    "id": "session-compaction"
   }
 }

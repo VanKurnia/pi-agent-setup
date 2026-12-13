@@ -1,10 +1,5 @@
 import { execFileSync } from "node:child_process";
 import { relative } from "node:path";
-import {
-    calculateContextTokens,
-    estimateTokens,
-    type SessionEntry,
-} from "@earendil-works/pi-coding-agent";
 import { contentText, type TextContent } from "@earendil-works/pi-ai";
 import { truncateChars } from "../shared/text-format.ts";
 
@@ -147,50 +142,4 @@ export function compileVccSummary(input: CompileInput): string {
     const summary = sections.join("\n\n---\n\n");
     const head = truncateChars(summary, budget);
     return head === summary ? summary : `${head}\n... (summary truncated)`;
-}
-
-/** Context tokens an entry reported, when it holds a usable assistant response. */
-function usageTokens(entry: SessionEntry): number | undefined {
-    if (entry.type !== "message") return undefined;
-    const message = entry.message;
-    if (message.role !== "assistant") return undefined;
-    if (message.stopReason === "error" || message.stopReason === "aborted") return undefined;
-    const tokens = calculateContextTokens(message.usage);
-    return Number.isFinite(tokens) && tokens > 0 ? tokens : undefined;
-}
-
-export function rawTokensSinceLastCompaction(entries: SessionEntry[]): number {
-    let compactionIndex = -1;
-    for (let i = entries.length - 1; i >= 0; i--) {
-        if (entries[i].type === "compaction") {
-            compactionIndex = i;
-            break;
-        }
-    }
-
-    const scanStart = compactionIndex === -1 ? 0 : compactionIndex + 1;
-    let usageIndex = -1;
-    for (let i = entries.length - 1; i >= scanStart; i--) {
-        if (usageTokens(entries[i]) !== undefined) {
-            usageIndex = i;
-            break;
-        }
-    }
-
-    if (usageIndex !== -1) {
-        const baseline = usageTokens(entries[usageIndex]) || 0;
-        let postTokens = 0;
-        for (let i = usageIndex + 1; i < entries.length; i++) {
-            const entry = entries[i];
-            if (entry.type === "message") postTokens += estimateTokens(entry.message);
-        }
-        return baseline + postTokens;
-    }
-
-    let total = 0;
-    for (let i = scanStart; i < entries.length; i++) {
-        const entry = entries[i];
-        if (entry.type === "message") total += estimateTokens(entry.message);
-    }
-    return total;
 }

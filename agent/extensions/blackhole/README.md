@@ -12,17 +12,17 @@ produced it — findings, upstream comparison, and the `subagents` blast radius 
 
 ## Architecture
 
-| File            | Role                                                                                                                                   |
-| --------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `index.ts`      | Trigger on `agent_settled`, the `session_before_compact` hook, the `/blackhole-*` commands, the settings editor, and the `recall` tool |
-| `compaction.ts` | Summary composition (`compileVccSummary`), touched-file and commit extraction, token accounting                                        |
-| `om.ts`         | Pending store, observer/reflector/dropper workers, worker renderers, cleanup                                                           |
-| `dropper.ts`    | Dropper prompt, gate, drop cap and ranking (loaded on demand)                                                                          |
-| `config.ts`     | Config load, the merge write behind `/blackhole-model`, and the auto-compaction threshold                                              |
+| File            | Role                                                                                                       |
+| --------------- | ---------------------------------------------------------------------------------------------------------- |
+| `index.ts`      | The `session_before_compact` hook, the `/blackhole-*` commands, the settings editor, and the `recall` tool |
+| `compaction.ts` | Summary composition (`compileVccSummary`), touched-file and commit extraction, token accounting            |
+| `om.ts`         | Pending store, observer/reflector/dropper workers, worker renderers, cleanup                               |
+| `dropper.ts`    | Dropper prompt, gate, drop cap and ranking (loaded on demand)                                              |
+| `config.ts`     | Config load and the merge write behind `/blackhole-model`                                                  |
 
-Data flow: a settled agent run may exceed the threshold → `ctx.compact()` → the host asks
-`session_before_compact` → the hook composes OM + carried context + a transcript excerpt + files and
-commits → the summary is written into the session. In parallel, `turn_end` drives the workers, which
+Data flow: the host decides when context is compacted (`compaction.reserveTokens` in settings.json)
+→ the host asks `session_before_compact` → the hook composes OM + carried context + a transcript
+excerpt + files and commits → the summary is written into the session. In parallel, `turn_end` drives the workers, which
 write the pending store asynchronously.
 
 The pending store is one JSON file per session under `agent/pi-blackhole/`
@@ -35,24 +35,23 @@ unreadable.
 `agent/ext-config/pi-blackhole-config.json` (2-space JSON) overrides `DEFAULT_CONFIG` in
 `config.ts`. Every key below is read by code; unknown keys in the file are ignored.
 
-| Key                                                                 | Default       | Effect                                                                   |
-| ------------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------ |
-| `showWorkerMessages`                                                | `true`        | Publish worker notices as custom entries                                 |
-| `compaction`                                                        | `"auto"`      | `off` disables the proactive trigger; `manual` disables the auto trigger |
-| `compactionEngine`                                                  | `"blackhole"` | `"pi-default"` defers to the host's own summarizer                       |
-| `compactAfterTokens` / `compactAfterRatio` / `compactReserveTokens` | unset         | Auto-compact threshold, in that precedence order                         |
-| `memory`                                                            | `true`        | `false` disables all background workers                                  |
-| `observeAfterTokens`                                                | `25000`       | Unobserved tokens that wake the observer                                 |
-| `reflectAfterTokens`                                                | `80000`       | Unreflected tokens that wake the reflector                               |
-| `observationsPoolMaxTokens`                                         | `40000`       | Render bound for observations and the dropper's pressure base            |
-| `observationsPoolTargetTokens`                                      | `20000`       | Trim target when the dropper fires                                       |
-| `reflectionsPoolMaxTokens`                                          | `8000`        | Render bound for reflections (they otherwise accumulate without bound)   |
-| `observerChunkMaxTokens`                                            | `60000`       | Max tokens per observed chunk                                            |
-| `dropperPressureThreshold`                                          | `0.7`         | Fraction of the observation pool that triggers the dropper               |
-| `dropperPoolFullnessThreshold`                                      | `0.1`         | Pool fullness below which the dropper is never called                    |
-| `recallResponseMaxChars`                                            | `4000`        | Response cap for the `recall` tool                                       |
-| `model` / `observerModel` / `reflectorModel`                        | unset         | Worker models; each falls back to the session model                      |
-| `dropperModel`                                                      | unset         | Model that decides which observations to drop; falls back to `model`     |
+| Key                                          | Default       | Effect                                                                 |
+| -------------------------------------------- | ------------- | ---------------------------------------------------------------------- |
+| `showWorkerMessages`                         | `true`        | Publish worker notices as custom entries                               |
+| `compaction`                                 | `"auto"`      | `off` makes blackhole defer to pi's own summarizer                     |
+| `compactionEngine`                           | `"blackhole"` | `"pi-default"` defers to the host's own summarizer                     |
+| `memory`                                     | `true`        | `false` disables all background workers                                |
+| `observeAfterTokens`                         | `25000`       | Unobserved tokens that wake the observer                               |
+| `reflectAfterTokens`                         | `80000`       | Unreflected tokens that wake the reflector                             |
+| `observationsPoolMaxTokens`                  | `40000`       | Render bound for observations and the dropper's pressure base          |
+| `observationsPoolTargetTokens`               | `20000`       | Trim target when the dropper fires                                     |
+| `reflectionsPoolMaxTokens`                   | `8000`        | Render bound for reflections (they otherwise accumulate without bound) |
+| `observerChunkMaxTokens`                     | `60000`       | Max tokens per observed chunk                                          |
+| `dropperPressureThreshold`                   | `0.7`         | Fraction of the observation pool that triggers the dropper             |
+| `dropperPoolFullnessThreshold`               | `0.1`         | Pool fullness below which the dropper is never called                  |
+| `recallResponseMaxChars`                     | `4000`        | Response cap for the `recall` tool                                     |
+| `model` / `observerModel` / `reflectorModel` | unset         | Worker models; each falls back to the session model                    |
+| `dropperModel`                               | unset         | Model that decides which observations to drop; falls back to `model`   |
 
 The observer's memory preamble is additionally capped at 30 % of `observerChunkMaxTokens`, so a
 large pool cannot inflate every worker call.

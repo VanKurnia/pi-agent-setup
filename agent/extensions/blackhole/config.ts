@@ -23,11 +23,12 @@ export function isModelTarget(
 
 export interface BlackholeConfig {
     showWorkerMessages?: boolean;
-    compaction?: "auto" | "manual" | "off";
+    /**
+     * Whether blackhole supplies the summary of a compaction. pi decides *when* to
+     * compact, from `compaction.enabled` / `compaction.reserveTokens` in settings.json.
+     */
+    compaction?: "auto" | "off";
     compactionEngine?: "blackhole" | "pi-default";
-    compactAfterTokens?: number;
-    compactAfterRatio?: number;
-    compactReserveTokens?: number;
     memory?: boolean;
     observeAfterTokens?: number;
     reflectAfterTokens?: number;
@@ -74,8 +75,11 @@ export function loadBlackholeConfig(): BlackholeConfig {
     const configPath = getBlackholeConfigPath();
     if (!existsSync(configPath)) return { ...DEFAULT_CONFIG };
     try {
-        const raw = JSON.parse(readFileSync(configPath, "utf8"));
-        return { ...DEFAULT_CONFIG, ...raw };
+        const raw = JSON.parse(readFileSync(configPath, "utf8")) as Partial<BlackholeConfig>;
+        // "manual" predates the host-driven trigger: pi owns the compaction threshold
+        // now, so the two coincided and only "off" still turns the VCC summary off.
+        const compaction = raw.compaction === "off" ? "off" : "auto";
+        return { ...DEFAULT_CONFIG, ...raw, compaction };
     } catch {
         return { ...DEFAULT_CONFIG };
     }
@@ -108,24 +112,4 @@ export function setBlackholeConfigValue(key: keyof BlackholeConfig, value: unkno
     } catch {
         return false;
     }
-}
-
-export function getAutoCompactThreshold(config: BlackholeConfig, contextWindow: number): number {
-    if (typeof config.compactAfterTokens === "number" && config.compactAfterTokens > 0) {
-        return config.compactAfterTokens;
-    }
-    if (
-        typeof config.compactAfterRatio === "number" &&
-        config.compactAfterRatio > 0 &&
-        config.compactAfterRatio <= 1
-    ) {
-        return Math.max(1, Math.floor(contextWindow * config.compactAfterRatio));
-    }
-    if (typeof config.compactReserveTokens === "number" && config.compactReserveTokens > 0) {
-        return Math.max(1, contextWindow - config.compactReserveTokens);
-    }
-    if (contextWindow <= 32768) return Math.max(1, Math.floor(contextWindow * 0.9));
-    if (contextWindow <= 131072) return Math.max(1, Math.floor(contextWindow * 0.8));
-    if (contextWindow <= 262144) return Math.max(1, Math.floor(contextWindow * 0.7));
-    return Math.max(1, Math.floor(contextWindow * 0.65));
 }

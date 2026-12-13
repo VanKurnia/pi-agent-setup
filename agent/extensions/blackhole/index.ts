@@ -1,18 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { setBlackholeSnapshotApi } from "../shared/blackhole-api.ts";
 import { recallOutput, recallParams } from "./recall-schema.ts";
-import { getAutoCompactThreshold, getBlackholeConfigPath, loadBlackholeConfig } from "./config.ts";
-import { compileVccSummary, rawTokensSinceLastCompaction } from "./compaction.ts";
+import { getBlackholeConfigPath, loadBlackholeConfig } from "./config.ts";
+import { compileVccSummary } from "./compaction.ts";
 import {
-    ANSI_BLUE,
-    ANSI_GREEN,
-    ANSI_ORANGE,
-    ANSI_RESET,
-    ANSI_WHITE,
     buildOmCompactionSummary,
     cleanupOrphanedPendingFiles,
     clearSessionMemory,
-    notifyWorkerAction,
     readPendingState,
     registerConsolidationHooks,
 } from "./om.ts";
@@ -26,27 +20,6 @@ export default function (pi: ExtensionAPI): void {
     // ── 1. Background Workers (Observational Memory) ──
     registerConsolidationHooks(pi);
 
-    // ── 2. Proactive Auto-Compaction Trigger ──
-    let autoCompactionController: AbortController | null = null;
-    let compactInFlight = false;
-
-    /** Release the auto-compaction latch and its abort handle. */
-    function releaseLatch(): void {
-        compactInFlight = false;
-        autoCompactionController = null;
-    }
-
-    function abortInFlightCompaction(): void {
-        if (autoCompactionController) {
-            autoCompactionController.abort();
-            releaseLatch();
-        }
-    }
-
-    pi.on("agent_start", () => {
-        abortInFlightCompaction();
-    });
-
     // Store files of sessions that no longer exist are unreachable, so reap them
     // on every start instead of waiting for a manual /blackhole-prune.
     pi.on("session_start", (_event, ctx) => {
@@ -56,128 +29,7 @@ export default function (pi: ExtensionAPI): void {
         }
     });
 
-    pi.on("agent_settled", async (event, ctx) => {
-        if (event.aborted) {
-            abortInFlightCompaction();
-            return;
-        }
-
-        const currentConfig = loadBlackholeConfig();
-        if (currentConfig.compaction === "off" || currentConfig.compaction === "manual") return;
-        if (compactInFlight) return;
-
-        const usage = ctx.getContextUsage();
-        const contextWindow = usage?.contextWindow ?? ctx.model?.contextWindow;
-        if (!contextWindow) return;
-        const threshold = getAutoCompactThreshold(currentConfig, contextWindow);
-
-        const branch = ctx.sessionManager.getBranch();
-        if (branch.length === 0) return;
-
-        // Skip if branch already ends with a compaction entry
-        if (branch[branch.length - 1]?.type === "compaction") return;
-
-        const tokens = usage?.tokens != null ? usage.tokens : rawTokensSinceLastCompaction(branch);
-
-        if (tokens < threshold) return;
-
-        // Threshold reached: schedule deferred compaction
-        compactInFlight = true;
-        const controller = new AbortController();
-        autoCompactionController = controller;
-        const signal = controller.signal;
-        const sessionId = ctx.sessionManager.getSessionId();
-
-        if (currentConfig.showWorkerMessages !== false) {
-            notifyWorkerAction(
-                pi,
-                "compaction",
-                `${ANSI_ORANGE}󰃢${ANSI_RESET} ${ANSI_BLUE}[blackhole:compaction]${ANSI_RESET}${ANSI_WHITE} - threshold reached (${ANSI_RESET}${ANSI_GREEN}~${tokens.toLocaleString()} tokens${ANSI_RESET}${ANSI_WHITE}); auto-compacting session${ANSI_RESET}`,
-                `${ANSI_WHITE}Context usage (${ANSI_RESET}${ANSI_GREEN}${tokens.toLocaleString()}${ANSI_RESET}${ANSI_WHITE} / ${contextWindow.toLocaleString()}) exceeded threshold (${threshold.toLocaleString()}). Triggering VCC compaction...${ANSI_RESET}`,
-            );
-        }
-
-        void (async () => {
-            try {
-                await new Promise((resolve) => setTimeout(resolve, 0));
-
-                let isIdle = false;
-                const IDLE_WAIT_MAX_MS = 120_000;
-                const idleDeadline = Date.now() + IDLE_WAIT_MAX_MS;
-                while (!isIdle) {
-                    if (signal.aborted) return;
-                    if (ctx.sessionManager.getSessionId() !== sessionId) return;
-                    if (Date.now() > idleDeadline) {
-                        // Session stayed busy; release the latch so a later
-                        // agent_settled can try again instead of disabling
-                        // auto-compaction for the rest of the session.
-                        releaseLatch();
-                        return;
-                    }
-
-                    isIdle = ctx.isIdle();
-                    if (!isIdle) {
-                        const sliceMs = 50;
-                        const end = Date.now() + 200;
-                        while (Date.now() < end) {
-                            if (signal.aborted) return;
-                            await new Promise((resolve) => setTimeout(resolve, sliceMs));
-                        }
-                    }
-                }
-
-                if (signal.aborted) return;
-
-                const currentBranch = ctx.sessionManager.getBranch();
-                if (
-                    currentBranch.length === 0 ||
-                    currentBranch[currentBranch.length - 1]?.type === "compaction"
-                ) {
-                    return;
-                }
-
-                const currentUsage = ctx.getContextUsage();
-                const currentTokens =
-                    currentUsage?.tokens != null
-                        ? currentUsage.tokens
-                        : rawTokensSinceLastCompaction(currentBranch);
-                if (currentTokens < threshold) return;
-
-                // Handed to the host: detach the abort handle but keep the latch
-                // held until the host reports completion.
-                autoCompactionController = null;
-
-                const COMPACTION_SETTLE_TIMEOUT_MS = 600_000;
-                // The host may never report completion: release the latch anyway,
-                // so one stuck compaction cannot disable every future one.
-                const settleTimer = setTimeout(releaseLatch, COMPACTION_SETTLE_TIMEOUT_MS);
-
-                ctx.compact({
-                    onComplete: () => {
-                        clearTimeout(settleTimer);
-                        releaseLatch();
-                    },
-                    onError: (err) => {
-                        clearTimeout(settleTimer);
-                        releaseLatch();
-                        const msg = err?.message || String(err);
-                        if (
-                            msg === "Compaction cancelled" ||
-                            msg.includes("Nothing to compact") ||
-                            msg.includes("Already compacted")
-                        ) {
-                            return;
-                        }
-                        ctx.ui.notify(`Blackhole compaction error: ${msg}`, "error");
-                    },
-                });
-            } catch {
-                releaseLatch();
-            }
-        })();
-    });
-
-    // ── 3. VCC Compaction Hook ──
+    // ── 2. VCC Compaction Hook ──
     pi.on("session_before_compact", async (event, ctx) => {
         const config = loadBlackholeConfig();
         if (config.compaction === "off") return;
@@ -211,7 +63,7 @@ export default function (pi: ExtensionAPI): void {
         }
     });
 
-    // ── 4. Commands ──
+    // ── 3. Commands ──
     pi.registerCommand("blackhole-prune", {
         description: "Prune orphaned blackhole store files",
         handler: async (_args, ctx) => {
@@ -248,7 +100,7 @@ export default function (pi: ExtensionAPI): void {
         },
     });
 
-    // ── 5. Unified Recall Tool ──
+    // ── 4. Unified Recall Tool ──
     pi.registerTool({
         name: "recall",
         label: "Recall",
