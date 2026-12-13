@@ -19,12 +19,12 @@
     "write",
     "+codemode"
   ],
-  "lastChangelogVersion": "1.7.0",
+  "lastChangelogVersion": "1.10.0",
   "enableInstallTelemetry": false,
   "treeFilterMode": "user-only",
   "quietStartup": false,
   "terminal": {
-    "showTerminalProgress": false,
+    "showTerminalProgress": false
   },
   "tuiMode": "fullscreen",
   "outputPad": 1,
