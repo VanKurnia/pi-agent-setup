@@ -54,6 +54,9 @@ TODO.md
 # ...except .script/ (versioned helper scripts)
 !.script/
 
+# ...and .docs/ (versioned guides)
+!.docs/
+
 # TypeScript
 tsconfig.tsbuildinfo
 
